@@ -8,6 +8,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../common.dart';
+import '../../../common/widgets/vk_modifier.dart';
 import '../../../models/input_model.dart';
 import 'vk_default_plan.dart';
 import 'vk_dispatcher.dart';
@@ -98,6 +99,9 @@ class _VKOverlayState extends State<VKOverlay> {
       _dispatcher.up('MOUSE_PRIMARY');
       _drag.dragging = false;
     }
+    if (vkRightClickModifierHeld) {
+      vkRightClickModifierHeld = false;
+    }
   }
 
   // ---- editing ------------------------------------------------------------
@@ -175,6 +179,7 @@ class _VKOverlayState extends State<VKOverlay> {
 
   Widget _buildKey(VirtualKey key, double radius, Size canvas) {
     final isWheel = key.type == VKType.directionalMouseScroll;
+    final isModifier = key.label == 'RMB_MODIFIER';
     final color = ctrl.editing
         ? Colors.orange.withOpacity(0.35)
         : Colors.black.withOpacity(isWheel ? 0.12 : 0.28);
@@ -188,14 +193,16 @@ class _VKOverlayState extends State<VKOverlay> {
             : null,
       ),
       alignment: Alignment.center,
-      child: Text(
-        key.displayName,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: (radius * 0.55).clamp(9.0, 16.0),
-        ),
-      ),
+      child: isModifier
+          ? Icon(Icons.mouse, color: Colors.white, size: radius * 1.1)
+          : Text(
+              key.displayName,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: (radius * 0.55).clamp(9.0, 16.0),
+              ),
+            ),
     );
 
     if (ctrl.editing) {
@@ -213,6 +220,31 @@ class _VKOverlayState extends State<VKOverlay> {
         onLongPress: _toggleEdit,
         onPanStart: (d) => _scroll.lastScrollY = d.globalPosition.dy,
         onPanUpdate: (d) => _scrollMove(d.globalPosition, key),
+        child: visual,
+      );
+    }
+
+    // Mouse-icon modifier: hold it down, then tap elsewhere on the canvas to
+    // send a right click. No key/mouse event is sent by this key itself.
+    if (isModifier) {
+      // Use raw pointer events so holding this key does not compete in the
+      // gesture arena with a second finger tapping the canvas below.
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (_) => vkRightClickModifierHeld = true,
+        onPointerUp: (_) => vkRightClickModifierHeld = false,
+        onPointerCancel: (_) => vkRightClickModifierHeld = false,
+        child: visual,
+      );
+    }
+
+    // Macro / combo labels run a whole sequence on tap; they have no
+    // meaningful press-and-hold phase.
+    if (key.label.startsWith('MACRO:') || key.label.startsWith('COMBO:')) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: _toggleEdit,
+        onTap: () => _dispatcher.tap(key.label),
         child: visual,
       );
     }
