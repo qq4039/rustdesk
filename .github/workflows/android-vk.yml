@@ -155,21 +155,28 @@ jobs:
           #    settings file 'settings.gradle'"
           # In-place URL substitution keeps the repository set untouched.
           #
-          # NOTE: the DSL differs per file type. Kotlin DSL (.gradle.kts) needs
-          # url = "..." (double quotes); Groovy DSL (.gradle / .groovy) accepts
-          # url '...' (single quotes). Using the wrong one is a script
-          # compilation error, e.g. "Unexpected tokens (use ';' to separate
-          # expressions on the same line)".
+          # NOTE: the DSL differs per file type, and the Kotlin DSL types are
+          # strict. Gradle's own docs give the canonical pair:
+          #   build.gradle.kts : maven { url = uri("https://...") }
+          #   build.gradle     : maven { url 'https://...' }
+          # A Kotlin file written with the Groovy form fails with
+          # "Unexpected tokens (use ';' to separate expressions...)", and a
+          # Kotlin file using `url = "..."` fails with
+          # "Type mismatch: inferred type is String but URI! was expected".
           FLUTTER_ROOT=$(dirname $(dirname $(which flutter)))
-          ALIYUN_GROOVY="maven { url 'https://maven.aliyun.com/repository/central' }"
-          ALIYUN_KTS='maven { url = "https://maven.aliyun.com/repository/central" }'
+          # Two independent mirrors; Gradle falls through to the next one when
+          # a repository is unreachable or missing an artifact.
+          ALIYUN_GROOVY="maven { url 'https://maven.aliyun.com/repository/central' }\n        maven { url 'https://repo.huaweicloud.com/repository/maven' }"
+          ALIYUN_KTS='maven { url = uri("https://maven.aliyun.com/repository/central") }\n        maven { url = uri("https://repo.huaweicloud.com/repository/maven") }'
 
           patch_file() {
             local f="$1" aliyun="$2"
             [ -f "$f" ] || { echo "skip (not found): $f"; return; }
+            # Insert the mirrors BEFORE mavenCentral() and keep mavenCentral()
+            # as the last-resort fallback.
             sed -i "s#mavenCentral()#${aliyun}\n        mavenCentral()#g" "$f"
             echo "patched: $f"
-            grep -n "aliyun" "$f" || true
+            grep -n "aliyun\|huaweicloud" "$f" || true
           }
 
           # Kotlin DSL files
@@ -187,21 +194,29 @@ jobs:
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
           FLUTTER_ROOT=$(dirname $(dirname $(which flutter)))
           KTS="$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts"
-          # Kotlin DSL must not contain the Groovy-style "url '...'" form.
-          if grep -nE "url '" "$KTS"; then
-            echo "ERROR: Kotlin DSL file contains Groovy-style url '...'"; exit 1
+
+          # 1) Text check: the two DSL forms must not be mixed up.
+          #    Kotlin DSL: maven { url = uri("https://...") }
+          #    Groovy DSL: maven { url 'https://...' }
+          if grep -nE "url '|url = \"" "$KTS"; then
+            echo "ERROR: Kotlin DSL file contains a non-uri() url form"; exit 1
           fi
-          # Groovy files must not contain the Kotlin-style "url = " form.
+          if ! grep -q "url = uri(" "$KTS"; then
+            echo "ERROR: Kotlin DSL file has no url = uri(...) form"; exit 1
+          fi
           for g in "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy" \
                    ./flutter/android/settings.gradle \
                    ./flutter/android/build.gradle \
                    ./flutter/android/app/build.gradle ; do
-            if [ -f "$g" ] && grep -nE 'url = "' "$g"; then
-              echo "ERROR: Groovy DSL file $g contains Kotlin-style url = \"...\""; exit 1
+            if [ -f "$g" ]; then
+              if grep -nE "url = uri\(|url = \"" "$g"; then
+                echo "ERROR: Groovy DSL file $g contains a Kotlin-style url form"; exit 1
+              fi
             fi
           done
-          echo "Gradle DSL syntax check passed."
-
+          echo "Text DSL check passed."
+          echo "---- patched settings.gradle.kts ----"
+          cat "$KTS"
       - name: Build rustdesk APK
         shell: bash
         env:
