@@ -15,6 +15,10 @@ import 'vk_dispatcher.dart';
 import 'vk_model.dart';
 import 'vk_store.dart';
 
+/// Maximum movement (logical pixels) that still counts as a tap when the
+/// mouse-icon modifier is held.
+const double kRightClickSlop = 24.0;
+
 /// Controller holding the active plan and edit state. Kept outside the widget
 /// so it survives rebuilds of the remote page.
 class VKOverlayController {
@@ -78,6 +82,11 @@ class _VKOverlayState extends State<VKOverlay> {
   final _KeyPointerState _drag = _KeyPointerState();
   final _KeyPointerState _scroll = _KeyPointerState();
 
+  /// Global position where each active pointer went down. Used to tell a
+  /// second finger that tapped the canvas apart from the finger that holds
+  /// the mouse-icon key.
+  final Map<int, Offset> _pointerDownPositions = {};
+
   VKOverlayController get ctrl => widget.controller;
 
   @override
@@ -100,7 +109,7 @@ class _VKOverlayState extends State<VKOverlay> {
       _drag.dragging = false;
     }
     if (vkRightClickModifierHeld) {
-      vkRightClickModifierHeld = false;
+      vkResetRightClickModifier();
     }
   }
 
@@ -173,8 +182,44 @@ class _VKOverlayState extends State<VKOverlay> {
         ));
       }
 
-      return Stack(children: children);
+      // Full-screen raw pointer observer.
+      //
+      // The canvas' tap recogniser does not reliably report the second
+      // finger's tap while another finger is held down on a virtual key, so
+      // the "hold the mouse icon, tap the canvas -> right click" gesture never
+      // reached the input layer. Observing raw pointer events here lets us
+      // detect that second tap ourselves.
+      return Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onPointerDown,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerCancel,
+        child: Stack(children: children),
+      );
     });
+  }
+
+  // ---- pointer tracking / right click -------------------------------------
+
+  void _onPointerDown(PointerDownEvent e) {
+    _pointerDownPositions[e.pointer] = e.position;
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    _pointerDownPositions.remove(e.pointer);
+  }
+
+  /// A pointer that goes up while the mouse-icon key is held, and that did not
+  /// start on the icon itself, is a right click on the remote canvas.
+  void _onPointerUp(PointerUpEvent e) {
+    final start = _pointerDownPositions.remove(e.pointer);
+    if (!vkRightClickModifierHeld) return;
+    // The finger that holds the mouse icon must not trigger the click.
+    if (e.pointer == vkRightClickModifierPointer) return;
+    // Only a tap (no significant movement) counts as a click.
+    if (start != null && (e.position - start).distance > kRightClickSlop) return;
+    vkConsumeRightClick();
+    _dispatcher.tap('MOUSE_SECONDARY');
   }
 
   Widget _buildKey(VirtualKey key, double radius, Size canvas) {
@@ -228,12 +273,14 @@ class _VKOverlayState extends State<VKOverlay> {
     // send a right click. No key/mouse event is sent by this key itself.
     if (isModifier) {
       // Use raw pointer events so holding this key does not compete in the
-      // gesture arena with a second finger tapping the canvas below.
+      // gesture arena with a second finger tapping the canvas below. The
+      // pointer id is tracked (like NetEase UU does) so that lifting some
+      // other finger does not cancel the modifier.
       return Listener(
         behavior: HitTestBehavior.opaque,
-        onPointerDown: (_) => vkRightClickModifierHeld = true,
-        onPointerUp: (_) => vkRightClickModifierHeld = false,
-        onPointerCancel: (_) => vkRightClickModifierHeld = false,
+        onPointerDown: (e) => vkHoldRightClickModifier(e.pointer),
+        onPointerUp: (e) => vkReleaseRightClickModifier(e.pointer),
+        onPointerCancel: (e) => vkReleaseRightClickModifier(e.pointer),
         child: visual,
       );
     }
