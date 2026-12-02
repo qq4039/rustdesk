@@ -122,6 +122,11 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   // FIXME: This debounce logic is not working properly.
   // If we move our finger very fast, we won't be able to detect the "oneFingerPan" event sometimes.
+  // The debounce only makes sense when we are coming out of a multi-finger
+  // gesture: a second finger may still land and turn this into a scale. When
+  // the previous gesture was already a one-finger pan there is nothing to
+  // wait for, and delaying the start by 200ms makes fast one-finger drags
+  // lose their first updates (the pan then only starts "sometimes").
   void onOneFingerStartDebounce(ScaleUpdateDetails d) {
     start(ScaleUpdateDetails d) {
       _currentState = GestureState.oneFingerPan;
@@ -131,14 +136,18 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
       }
     }
 
-    if (_currentState != GestureState.none) {
+    if (_currentState == GestureState.none ||
+        _currentState == GestureState.oneFingerPan) {
+      // Nothing pending: start immediately so no movement is lost.
+      start(d);
+      debugPrint("start oneFingerPan");
+    } else {
+      // Coming out of a scale / vertical drag: wait briefly, a second
+      // finger may still arrive.
       _debounceTimer = Timer(Duration(milliseconds: 200), () {
         start(d);
         debugPrint("debounce start oneFingerPan");
       });
-    } else {
-      start(d);
-      debugPrint("start oneFingerPan");
     }
   }
 
