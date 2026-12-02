@@ -8,7 +8,7 @@ import '../../../models/platform_model.dart';
 import 'vk_default_plan.dart';
 import 'vk_model.dart';
 
-const String _kPlanKey = 'vk-mapping-plan';
+const String _kPlanKey = 'vk-mapping-plan-v3';
 const String _kEnabledKey = 'vk-mapping-enabled';
 
 class VKStore {
