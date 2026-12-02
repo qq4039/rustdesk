@@ -1,83 +1,85 @@
-// Default virtual key plan, ported from NetEase UU 4.49.0
-// `assets/vkplan/default_vk_plan.json`. Coordinates are percentages so they
-// scale to any screen / remote canvas size.
+// Fixed virtual key plan (user specified layout).
+// Coordinates are percentages of the remote canvas so they scale to any
+// screen size. Layout mirrors the user's screenshot:
+//   left column: Esc / mouse-icon / F4 / F2 / F5
+//   left bottom: G / H
+//   right column: 数字 / F1 / 挂机
+//   right bottom: Als / 马
 
 import 'vk_model.dart';
 
 VKPlan buildDefaultVKPlan() {
   return VKPlan(
-    configInfo: const VKConfigInfo(name: '默认方案', source: 'rustdesk'),
+    configInfo: const VKConfigInfo(name: '固定按键方案', source: 'rustdesk'),
     virtualKeys: [
-      // Note: UU's W+A+S+D joystick (direction_swipehold) is intentionally
-      // not replicated — only single keys and wheel/scroll are mapped.
-      // Mouse buttons.
+      // ---- left column ----
+      _single('ESCAPE', 'Esc', 3.7, 6.2),
+      // Mouse icon: HOLD it, then tap anywhere else on the canvas to send a
+      // right mouse button click (see vk_modifier.dart / remote_input.dart).
       VirtualKey(
-        label: 'MOUSE_PRIMARY',
-        displayName: '左键',
-        type: VKType.singleKey,
-        extra: VKExtra(pressCanBeDragged: true),
-        icon: VKIcon(position: VKPosition(relX: 77.6, relY: 75.4), radius: 18),
-      ),
-      VirtualKey(
-        label: 'MOUSE_SECONDARY',
-        displayName: '右键',
-        type: VKType.singleKey,
-        extra: VKExtra(pressCanBeDragged: true),
-        icon: VKIcon(position: VKPosition(relX: 82.9, relY: 75.2), radius: 18),
-      ),
-      _single('ALT_LEFT', 'Alt', 32, 90),
-      _single('CTRL_LEFT', 'Ctrl', 38, 90),
-      // Skill / hotkeys.
-      _digit('1', 88.3, 28.25),
-      _digit('2', 88.3, 38.25),
-      _digit('3', 88.3, 48.25),
-      _digit('4', 88.3, 58.25),
-      // Escape.
-      VirtualKey(
-        label: 'ESCAPE',
-        displayName: 'Esc',
-        type: VKType.singleKey,
-        icon: VKIcon(position: VKPosition(relX: 11.5, relY: 5.8), radius: 22),
-      ),
-      // Wheel / scroll area.
-      VirtualKey(
-        label: '',
+        label: 'RMB_MODIFIER',
         displayName: '',
-        type: VKType.directionalMouseScroll,
-        extra: VKExtra(sensitivity: 50),
-        icon: VKIcon(position: VKPosition(relX: 11, relY: 45), radius: 18),
-      ),
-      // Space / Enter.
-      VirtualKey(
-        label: 'SPACE',
-        displayName: 'Space',
         type: VKType.singleKey,
-        icon: VKIcon(position: VKPosition(relX: 78.7, relY: 88.6), radius: 22),
+        icon: VKIcon(position: VKPosition(relX: 3.5, relY: 23.2), radius: 24),
       ),
+      _single('F4', 'F4', 3.4, 42.6),
+      _single('F2', 'F2', 3.4, 58.2),
+      _single('F5', 'F5', 3.4, 75.3),
+
+      // ---- left bottom ----
+      _single('G', 'G', 10.8, 92.8),
+      _single('H', 'H', 16.9, 92.8),
+
+      // ---- right column ----
+      // 数字: press 9 five times, then Enter.
       VirtualKey(
-        label: 'ENTER',
-        displayName: 'Enter',
+        label: 'MACRO:9,9,9,9,9,ENTER',
+        displayName: '数字',
+        type: VKType.macroSequence,
+        macroSteps: const [
+          VKMacroStep(label: '9'),
+          VKMacroStep(label: '9'),
+          VKMacroStep(label: '9'),
+          VKMacroStep(label: '9'),
+          VKMacroStep(label: '9'),
+          VKMacroStep(label: 'ENTER'),
+        ],
+        icon: VKIcon(position: VKPosition(relX: 96.5, relY: 28.0), radius: 22),
+      ),
+      _single('F1', 'F1', 96.9, 42.0),
+      // 挂机: Alt + D.
+      VirtualKey(
+        label: 'COMBO:ALT_LEFT,D',
+        displayName: '挂机',
         type: VKType.singleKey,
-        icon: VKIcon(position: VKPosition(relX: 85.8, relY: 88.8), radius: 22),
+        icon: VKIcon(position: VKPosition(relX: 96.6, relY: 57.8), radius: 22),
+      ),
+
+      // ---- right bottom ----
+      // Als: Alt + S.
+      VirtualKey(
+        label: 'COMBO:ALT_LEFT,S',
+        displayName: 'Als',
+        type: VKType.singleKey,
+        icon: VKIcon(position: VKPosition(relX: 89.8, relY: 92.8), radius: 22),
+      ),
+      // 马: single "M" key (label is the key, displayName is the caption).
+      VirtualKey(
+        label: 'M',
+        displayName: '马',
+        type: VKType.singleKey,
+        icon: VKIcon(position: VKPosition(relX: 96.9, relY: 89.9), radius: 22),
       ),
     ],
   );
 }
 
-VirtualKey _single(String label, String displayName, double relX, double relY) {
+VirtualKey _single(String label, String displayName, double relX, double relY,
+    [double radius = 22]) {
   return VirtualKey(
     label: label,
     displayName: displayName,
     type: VKType.singleKey,
-    icon: VKIcon(position: VKPosition(relX: relX, relY: relY), radius: 18),
-  );
-}
-
-VirtualKey _digit(String label, double relX, double relY) {
-  return VirtualKey(
-    label: label,
-    displayName: label,
-    type: VKType.singleKey,
-    icon: VKIcon(position: VKPosition(relX: relX, relY: relY), radius: 18),
+    icon: VKIcon(position: VKPosition(relX: relX, relY: relY), radius: radius),
   );
 }
