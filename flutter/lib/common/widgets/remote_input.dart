@@ -163,6 +163,11 @@ class _RawTouchGestureDetectorRegionState
     if (inputModel.shouldIgnoreTouchTap(d.globalPosition)) {
       return;
     }
+    // The virtual-key overlay already sent a right click for this tap
+    // (mouse-icon held + tap on the canvas). Suppress the normal left click.
+    if (vkTakeRightClickConsumed()) {
+      return;
+    }
     // Virtual-key mouse-icon modifier held: tap = right click. onTap() below
     // is told to suppress its left click, so this fires exactly once.
     if (vkRightClickModifierHeld) {
@@ -193,6 +198,11 @@ class _RawTouchGestureDetectorRegionState
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
     final lastPos = _lastTapDownGlobalPosition;
     if (lastPos != null && inputModel.shouldIgnoreTouchTap(lastPos)) {
+      return;
+    }
+    // The virtual-key overlay already sent a right click for this tap
+    // (mouse-icon held + tap on the canvas). Suppress the normal left click.
+    if (vkTakeRightClickConsumed()) {
       return;
     }
     // Virtual-key mouse-icon modifier held: the right click was already sent
