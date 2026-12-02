@@ -180,6 +180,28 @@ jobs:
           patch_file "./flutter/android/build.gradle" "$ALIYUN_GROOVY"
           patch_file "./flutter/android/app/build.gradle" "$ALIYUN_GROOVY"
 
+      - name: Verify patched Gradle scripts parse
+        shell: bash
+        run: |
+          set -e
+          export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          FLUTTER_ROOT=$(dirname $(dirname $(which flutter)))
+          KTS="$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts"
+          # Kotlin DSL must not contain the Groovy-style "url '...'" form.
+          if grep -nE "url '" "$KTS"; then
+            echo "ERROR: Kotlin DSL file contains Groovy-style url '...'"; exit 1
+          fi
+          # Groovy files must not contain the Kotlin-style "url = " form.
+          for g in "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy" \
+                   ./flutter/android/settings.gradle \
+                   ./flutter/android/build.gradle \
+                   ./flutter/android/app/build.gradle ; do
+            if [ -f "$g" ] && grep -nE 'url = "' "$g"; then
+              echo "ERROR: Groovy DSL file $g contains Kotlin-style url = \"...\""; exit 1
+            fi
+          done
+          echo "Gradle DSL syntax check passed."
+
       - name: Build rustdesk APK
         shell: bash
         env:
