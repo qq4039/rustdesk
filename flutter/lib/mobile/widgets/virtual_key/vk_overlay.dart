@@ -51,7 +51,7 @@ class VKOverlayController {
 
 /// Per-key gesture state for a single pointer.
 class _KeyPointerState {
-  int? pointer;
+  bool dragging = false;
   double lastScrollY = 0;
   Offset lastDragPos = Offset.zero;
 }
@@ -93,10 +93,10 @@ class _VKOverlayState extends State<VKOverlay> {
   }
 
   void _releaseAll() {
-    if (_drag.pointer != null) {
+    if (_drag.dragging) {
       // Best-effort: release the primary mouse button if a drag was active.
       _dispatcher.up('MOUSE_PRIMARY');
-      _drag.pointer = null;
+      _drag.dragging = false;
     }
   }
 
@@ -234,7 +234,7 @@ class _VKOverlayState extends State<VKOverlay> {
       onPanStart: key.extra.pressCanBeDragged
           ? (d) {
               _dispatcher.down(key.label);
-              _drag.pointer = d.pointer;
+              _drag.dragging = true;
               _drag.lastDragPos = d.globalPosition;
             }
           : null,
@@ -249,7 +249,7 @@ class _VKOverlayState extends State<VKOverlay> {
       onPanEnd: key.extra.pressCanBeDragged
           ? (_) {
               _dispatcher.up(key.label);
-              _drag.pointer = null;
+              _drag.dragging = false;
             }
           : null,
       child: visual,
