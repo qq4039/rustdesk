@@ -142,35 +142,34 @@ jobs:
       - name: Configure Gradle mirrors (avoid Maven Central 429)
         shell: bash
         run: |
-          mkdir -p "$HOME/.gradle"
-          cat > "$HOME/.gradle/init.gradle" <<'GRADLE_INIT'
-          // Route every repository lookup through Aliyun mirrors first so
-          // Maven Central (repo.maven.apache.org) 429 rate-limits are avoided.
-          gradle.settingsEvaluated { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                  maven { url 'https://maven.aliyun.com/repository/central' }
-                  gradlePluginPortal()
-                  google()
-                  mavenCentral()
-              }
-          }
-          gradle.allprojects { p ->
-              p.buildscript.repositories {
-                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                  maven { url 'https://maven.aliyun.com/repository/central' }
-              }
-              p.repositories {
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                  maven { url 'https://maven.aliyun.com/repository/central' }
-                  maven { url 'https://maven.aliyun.com/repository/public' }
-              }
-          }
-          GRADLE_INIT
-          echo "---- init.gradle ----"
-          cat "$HOME/.gradle/init.gradle"
+          set -e
+          # Replace mavenCentral() with the Aliyun mirror IN PLACE, keeping the
+          # original repository as a fallback.
+          #
+          # Adding repositories through an init.gradle is NOT safe here: the
+          # Flutter tooling's included build uses
+          # RepositoriesMode.FAIL_ON_PROJECT_REPOS / PREFER_SETTINGS, and any
+          # extra project-level repository makes Gradle abort with
+          #   "Build was configured to prefer settings repositories over
+          #    project repositories but repository 'maven' was added by
+          #    settings file 'settings.gradle'"
+          # In-place URL substitution keeps the repository set untouched.
+          FLUTTER_ROOT=$(dirname $(dirname $(which flutter)))
+          ALIYUN="maven { url 'https://maven.aliyun.com/repository/central' }"
+          for f in \
+            "$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts" \
+            "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy" \
+            "./flutter/android/settings.gradle" \
+            "./flutter/android/build.gradle" \
+            "./flutter/android/app/build.gradle" ; do
+            if [ -f "$f" ]; then
+              sed -i "s#mavenCentral()#${ALIYUN}\n        mavenCentral()#g" "$f"
+              echo "patched: $f"
+              grep -n "aliyun" "$f" || true
+            else
+              echo "skip (not found): $f"
+            fi
+          done
 
       - name: Build rustdesk APK
         shell: bash
@@ -186,7 +185,21 @@ jobs:
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
           pushd flutter
-          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          # Retry the Gradle build: Maven Central / Google may rate-limit
+          # (HTTP 429) a shared CI runner, which is transient.
+          for attempt in 1 2 3; do
+            echo "===== flutter build apk attempt $attempt/3 ====="
+            if flutter build apk --release --target-platform android-arm64 --split-per-abi; then
+              echo "===== build succeeded on attempt $attempt ====="
+              break
+            fi
+            echo "===== attempt $attempt failed, waiting before retry ====="
+            if [ "$attempt" = "3" ]; then
+              echo "===== all attempts failed ====="
+              exit 1
+            fi
+            sleep 60
+          done
           popd
           mkdir -p signed-apk
           cp ./flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
