@@ -105,8 +105,17 @@ class _RawTouchGestureDetectorRegionState
   bool _touchModePanStarted = false;
   // v2: hold a finger briefly before sliding => simulate mouse movement;
   // sliding immediately => pan the remote screen.
-  static const int kHoldToMouseMoveMs = 300;
-  int _lastTouchDownTs = 0;
+  //
+  // The threshold follows Android's own long-press timeout
+  // (ViewConfiguration.getLongPressTimeout() == 500ms), which is the same
+  // "press and wait" notion NetEase UU uses for its hold gestures.
+  static const int kHoldToMouseMoveMs = 500;
+  // Timestamp of the *pointer* that went down, recorded from raw pointer
+  // events. The tap recogniser cannot be used for this: when the finger
+  // starts sliding the tap gesture is rejected by the arena, so its
+  // onTapDown never fires and the elapsed time would always look like "held
+  // long enough".
+  int _pointerDownTs = 0;
   bool _touchMouseMoveMode = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
@@ -125,9 +134,18 @@ class _RawTouchGestureDetectorRegionState
 
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
-      child: widget.child,
-      gestures: makeGestures(context),
+    // A raw Listener records when the finger actually went down. The tap
+    // recogniser is not usable for that (see kHoldToMouseMoveMs).
+    return Listener(
+      behavior: HitTestBehavior.deferToChild,
+      onPointerDown: (e) {
+        _pointerDownTs = e.timeStamp.inMilliseconds;
+      },
+      onPointerUp: (e) {},
+      child: RawGestureDetector(
+        child: widget.child,
+        gestures: makeGestures(context),
+      ),
     );
   }
 
@@ -146,7 +164,6 @@ class _RawTouchGestureDetectorRegionState
   onTapDown(TapDownDetails d) async {
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
-    _lastTouchDownTs = DateTime.now().millisecondsSinceEpoch;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -167,6 +184,11 @@ class _RawTouchGestureDetectorRegionState
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
     if (inputModel.shouldIgnoreTouchTap(d.globalPosition)) {
+      return;
+    }
+    // The virtual-key overlay already sent a right click for this tap
+    // (mouse-icon held + tap on the canvas). Suppress the normal left click.
+    if (vkTakeRightClickConsumed()) {
       return;
     }
     // Virtual-key mouse-icon modifier held: tap = right click. onTap() below
@@ -199,6 +221,11 @@ class _RawTouchGestureDetectorRegionState
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
     final lastPos = _lastTapDownGlobalPosition;
     if (lastPos != null && inputModel.shouldIgnoreTouchTap(lastPos)) {
+      return;
+    }
+    // The virtual-key overlay already sent a right click for this tap
+    // (mouse-icon held + tap on the canvas). Suppress the normal left click.
+    if (vkTakeRightClickConsumed()) {
       return;
     }
     // Virtual-key mouse-icon modifier held: the right click was already sent
@@ -369,9 +396,12 @@ class _RawTouchGestureDetectorRegionState
     // No mouse down / cursor tracking is performed in either case.
     if (handleTouch && isMobile) {
       _touchModePanStarted = true;
-      _touchMouseMoveMode =
-          DateTime.now().millisecondsSinceEpoch - _lastTouchDownTs >=
-              kHoldToMouseMoveMs;
+      // Decide from the raw pointer-down timestamp whether the finger was
+      // held long enough before it started sliding.
+      final heldMs = _pointerDownTs > 0
+          ? DateTime.now().millisecondsSinceEpoch - _pointerDownTs
+          : 0;
+      _touchMouseMoveMode = heldMs >= kHoldToMouseMoveMs;
       // A held finger may already have produced a left-down for peer-mobile
       // long press; release it so mouse-move mode starts with no button held.
       if (_touchMouseMoveMode && ffiModel.isPeerMobile) {
