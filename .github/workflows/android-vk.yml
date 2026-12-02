@@ -154,22 +154,31 @@ jobs:
           #    project repositories but repository 'maven' was added by
           #    settings file 'settings.gradle'"
           # In-place URL substitution keeps the repository set untouched.
+          #
+          # NOTE: the DSL differs per file type. Kotlin DSL (.gradle.kts) needs
+          # url = "..." (double quotes); Groovy DSL (.gradle / .groovy) accepts
+          # url '...' (single quotes). Using the wrong one is a script
+          # compilation error, e.g. "Unexpected tokens (use ';' to separate
+          # expressions on the same line)".
           FLUTTER_ROOT=$(dirname $(dirname $(which flutter)))
-          ALIYUN="maven { url 'https://maven.aliyun.com/repository/central' }"
-          for f in \
-            "$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts" \
-            "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy" \
-            "./flutter/android/settings.gradle" \
-            "./flutter/android/build.gradle" \
-            "./flutter/android/app/build.gradle" ; do
-            if [ -f "$f" ]; then
-              sed -i "s#mavenCentral()#${ALIYUN}\n        mavenCentral()#g" "$f"
-              echo "patched: $f"
-              grep -n "aliyun" "$f" || true
-            else
-              echo "skip (not found): $f"
-            fi
-          done
+          ALIYUN_GROOVY="maven { url 'https://maven.aliyun.com/repository/central' }"
+          ALIYUN_KTS='maven { url = "https://maven.aliyun.com/repository/central" }'
+
+          patch_file() {
+            local f="$1" aliyun="$2"
+            [ -f "$f" ] || { echo "skip (not found): $f"; return; }
+            sed -i "s#mavenCentral()#${aliyun}\n        mavenCentral()#g" "$f"
+            echo "patched: $f"
+            grep -n "aliyun" "$f" || true
+          }
+
+          # Kotlin DSL files
+          patch_file "$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts" "$ALIYUN_KTS"
+          # Groovy DSL files
+          patch_file "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy" "$ALIYUN_GROOVY"
+          patch_file "./flutter/android/settings.gradle" "$ALIYUN_GROOVY"
+          patch_file "./flutter/android/build.gradle" "$ALIYUN_GROOVY"
+          patch_file "./flutter/android/app/build.gradle" "$ALIYUN_GROOVY"
 
       - name: Build rustdesk APK
         shell: bash
