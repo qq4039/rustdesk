@@ -1,7 +1,10 @@
-# Minimal workflow: build ONLY the aarch64 Flutter APK and upload it to the
-# configured server. All other platforms (Windows / macOS / Linux / iOS) are
-# intentionally omitted so a failure there cannot block this artifact.
-name: Build VK APK (aarch64)
+# Build BOTH virtual-key variants in a single workflow run:
+#   v1 -> flutter/lib/mobile/widgets/virtual_key/    + common/widgets/remote_input.dart
+#         (fixed key layout, no joystick, old gestures)
+#   v2 -> flutter/lib/mobile/widgets/virtual_key_v2/ + common/widgets/remote_input_v2.dart
+#         (fixed key layout + joystick + new touch gestures)
+# Only aarch64 Android is built; all other platforms are intentionally omitted.
+name: Build VK APK (aarch64, v1+v2)
 
 on:
   workflow_dispatch:
@@ -25,7 +28,11 @@ jobs:
   build-aarch64:
     needs: [generate-bridge]
     runs-on: ubuntu-24.04
-    name: build rustdesk android apk aarch64-linux-android
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [v1, v2]
+    name: build rustdesk android apk aarch64 (${{ matrix.variant }})
     steps:
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
@@ -54,6 +61,23 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           submodules: recursive
+
+      - name: Select VK variant (${{ matrix.variant }})
+        shell: bash
+        run: |
+          set -e
+          PAGE=flutter/lib/mobile/pages/remote_page.dart
+          if [ "${{ matrix.variant }}" = "v1" ]; then
+            echo "VK variant: v1 (fixed layout, no joystick)"
+          else
+            echo "VK variant: v2 (fixed layout + joystick + new gestures)"
+            # Point remote_page.dart at the v2 overlay/store/model and v2 input layer.
+            sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v2/vk_overlay.dart#' "$PAGE"
+            sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v2/vk_store.dart#' "$PAGE"
+            sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v2/vk_model.dart#' "$PAGE"
+            sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
+          fi
+          grep -nE "virtual_key|remote_input" "$PAGE" | head
 
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
@@ -115,6 +139,39 @@ jobs:
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
 
+      - name: Configure Gradle mirrors (avoid Maven Central 429)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/init.gradle" <<'GRADLE_INIT'
+          // Route every repository lookup through Aliyun mirrors first so
+          // Maven Central (repo.maven.apache.org) 429 rate-limits are avoided.
+          gradle.settingsEvaluated { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+                  maven { url 'https://maven.aliyun.com/repository/google' }
+                  maven { url 'https://maven.aliyun.com/repository/central' }
+                  gradlePluginPortal()
+                  google()
+                  mavenCentral()
+              }
+          }
+          gradle.allprojects { p ->
+              p.buildscript.repositories {
+                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+                  maven { url 'https://maven.aliyun.com/repository/google' }
+                  maven { url 'https://maven.aliyun.com/repository/central' }
+              }
+              p.repositories {
+                  maven { url 'https://maven.aliyun.com/repository/google' }
+                  maven { url 'https://maven.aliyun.com/repository/central' }
+                  maven { url 'https://maven.aliyun.com/repository/public' }
+              }
+          }
+          GRADLE_INIT
+          echo "---- init.gradle ----"
+          cat "$HOME/.gradle/init.gradle"
+
       - name: Build rustdesk APK
         shell: bash
         env:
@@ -132,19 +189,19 @@ jobs:
           flutter build apk --release --target-platform android-arm64 --split-per-abi
           popd
           mkdir -p signed-apk
-          cp ./flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64.apk
-          ls -lh ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64.apk
+          cp ./flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
+          ls -lh ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
 
       - name: Upload APK to server
         shell: bash
         run: |
           curl -f -X POST \
             -H "X-Upload-Token: QPlADg5infWa5tTcTwguSG" \
-            -F "file=@./signed-apk/rustdesk-${{ env.VERSION }}-aarch64.apk" \
+            -F "file=@./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk" \
             "https://api.79023262.xyz:11333/api/upload"
 
       - name: Upload APK as workflow artifact (backup)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: rustdesk-vk-aarch64
-          path: ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64.apk
+          name: rustdesk-vk-aarch64-${{ matrix.variant }}
+          path: ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
