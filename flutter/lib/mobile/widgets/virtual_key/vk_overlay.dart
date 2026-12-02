@@ -1,0 +1,304 @@
+// Virtual key overlay for the mobile (AArch64 Android) remote page.
+//
+// Renders a UU-compatible VK plan on top of the remote canvas and turns touch
+// gestures into RustDesk input events via [VKDispatcher]. Long-press a key to
+// enter "edit mode" where keys can be dragged to a new position and the whole
+// plan can be exported / imported / reset.
+
+import 'package:flutter/material.dart';
+
+import '../../../common.dart';
+import '../../../models/input_model.dart';
+import 'vk_default_plan.dart';
+import 'vk_dispatcher.dart';
+import 'vk_model.dart';
+import 'vk_store.dart';
+
+/// Controller holding the active plan and edit state. Kept outside the widget
+/// so it survives rebuilds of the remote page.
+class VKOverlayController {
+  VKPlan plan;
+  bool enabled;
+  bool editing = false;
+  final VKStore store;
+
+  VKOverlayController({
+    required this.plan,
+    required this.enabled,
+    required this.store,
+  });
+
+  static Future<VKOverlayController> load() async {
+    final store = VKStore();
+    await store.init();
+    final plan = await store.loadPlan();
+    final enabled = store.loadEnabled();
+    return VKOverlayController(plan: plan, enabled: enabled, store: store);
+  }
+
+  void toggleEnabled() {
+    enabled = !enabled;
+    store.saveEnabled(enabled);
+  }
+
+  Future<void> savePlan() => store.savePlan(plan);
+
+  Future<void> replacePlan(VKPlan newPlan) async {
+    plan = newPlan;
+    await store.savePlan(plan);
+  }
+}
+
+/// Per-key gesture state for a single pointer.
+class _KeyPointerState {
+  int? pointer;
+  double lastScrollY = 0;
+  Offset lastDragPos = Offset.zero;
+}
+
+/// The overlay widget. Mount it as the last child of the remote-page Stack so
+/// it receives touch events before the underlying canvas gestures.
+class VKOverlay extends StatefulWidget {
+  final VKOverlayController controller;
+  final InputModel inputModel;
+
+  const VKOverlay({
+    super.key,
+    required this.controller,
+    required this.inputModel,
+  });
+
+  @override
+  State<VKOverlay> createState() => _VKOverlayState();
+}
+
+class _VKOverlayState extends State<VKOverlay> {
+  late VKDispatcher _dispatcher;
+  final _KeyPointerState _drag = _KeyPointerState();
+  final _KeyPointerState _scroll = _KeyPointerState();
+
+  VKOverlayController get ctrl => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _dispatcher = VKDispatcher(widget.inputModel);
+  }
+
+  @override
+  void dispose() {
+    _releaseAll();
+    ctrl.editing = false;
+    super.dispose();
+  }
+
+  void _releaseAll() {
+    if (_drag.pointer != null) {
+      // Best-effort: release the primary mouse button if a drag was active.
+      _dispatcher.up('MOUSE_PRIMARY');
+      _drag.pointer = null;
+    }
+  }
+
+  // ---- editing ------------------------------------------------------------
+
+  void _toggleEdit() => setState(() => ctrl.editing = !ctrl.editing);
+
+  void _onDragUpdate(VirtualKey key, DragUpdateDetails d, Size canvas) {
+    if (!ctrl.editing) return;
+    final idx = ctrl.plan.virtualKeys.indexOf(key);
+    if (idx < 0) return;
+    final newX = (key.icon.position.relX + d.delta.dx / canvas.width * 100)
+        .clamp(0.0, 100.0);
+    final newY = (key.icon.position.relY + d.delta.dy / canvas.height * 100)
+        .clamp(0.0, 100.0);
+    final updated = key.copyWith(
+      icon: VKIcon(
+        position: VKPosition(
+          relX: newX,
+          relY: newY,
+          layout: key.icon.position.layout,
+        ),
+        radius: key.icon.radius,
+        visibility: key.icon.visibility,
+      ),
+    );
+    setState(() => ctrl.plan.virtualKeys[idx] = updated);
+  }
+
+  // ---- scroll -------------------------------------------------------------
+
+  void _scrollMove(Offset pos, VirtualKey key) {
+    final delta = pos.dy - _scroll.lastScrollY;
+    _scroll.lastScrollY = pos.dy;
+    if (delta.abs() < 4) return;
+    _dispatcher.scroll(delta < 0, sensitivity: key.extra.sensitivity);
+  }
+
+  // ---- build --------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    if (!ctrl.enabled) return const Offstage();
+    return LayoutBuilder(builder: (context, constraints) {
+      final canvas = Size(constraints.maxWidth, constraints.maxHeight);
+      final children = <Widget>[];
+
+      for (final key in ctrl.plan.virtualKeys) {
+        if (!key.icon.visibility) continue;
+        // Joystick / d-pad mapping is intentionally not replicated.
+        if (key.type == VKType.directionSwipeHold) continue;
+        final cx = canvas.width * key.icon.position.relX / 100;
+        final cy = canvas.height * key.icon.position.relY / 100;
+        final radius = key.icon.radius;
+        children.add(Positioned(
+          left: cx - radius,
+          top: cy - radius,
+          width: radius * 2,
+          height: radius * 2,
+          child: _buildKey(key, radius, canvas),
+        ));
+      }
+
+      if (ctrl.editing) {
+        children.add(Positioned(
+          top: 8,
+          left: 8,
+          right: 8,
+          child: _buildEditBar(context),
+        ));
+      }
+
+      return Stack(children: children);
+    });
+  }
+
+  Widget _buildKey(VirtualKey key, double radius, Size canvas) {
+    final isWheel = key.type == VKType.directionalMouseScroll;
+    final color = ctrl.editing
+        ? Colors.orange.withOpacity(0.35)
+        : Colors.black.withOpacity(isWheel ? 0.12 : 0.28);
+
+    final visual = Container(
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: ctrl.editing
+            ? Border.all(color: Colors.orangeAccent, width: 1.5)
+            : null,
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        key.displayName,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: (radius * 0.55).clamp(9.0, 16.0),
+        ),
+      ),
+    );
+
+    if (ctrl.editing) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: _toggleEdit,
+        onPanUpdate: (d) => _onDragUpdate(key, d, canvas),
+        child: visual,
+      );
+    }
+
+    if (isWheel) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: _toggleEdit,
+        onPanStart: (d) => _scroll.lastScrollY = d.globalPosition.dy,
+        onPanUpdate: (d) => _scrollMove(d.globalPosition, key),
+        child: visual,
+      );
+    }
+
+    // single_key: tap + optional drag-to-move (mouse buttons).
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: _toggleEdit,
+      onTapDown: (_) => _dispatcher.down(key.label),
+      onTapUp: (_) {
+        if (key.extra.pressAndLock) {
+          _dispatcher.tap(key.label);
+        } else {
+          _dispatcher.up(key.label);
+        }
+      },
+      onTapCancel: () => _dispatcher.up(key.label),
+      // drag-to-move for mouse buttons (press + move + release).
+      onPanStart: key.extra.pressCanBeDragged
+          ? (d) {
+              _dispatcher.down(key.label);
+              _drag.pointer = d.pointer;
+              _drag.lastDragPos = d.globalPosition;
+            }
+          : null,
+      onPanUpdate: key.extra.pressCanBeDragged
+          ? (d) {
+              final delta = d.globalPosition - _drag.lastDragPos;
+              _drag.lastDragPos = d.globalPosition;
+              _dispatcher.move(delta.dx, delta.dy,
+                  sens: key.extra.sensitivity / 50);
+            }
+          : null,
+      onPanEnd: key.extra.pressCanBeDragged
+          ? (_) {
+              _dispatcher.up(key.label);
+              _drag.pointer = null;
+            }
+          : null,
+      child: visual,
+    );
+  }
+
+  Widget _buildEditBar(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      color: Colors.black87,
+      child: Row(
+        children: [
+          const Text('VK',
+              style: TextStyle(color: Colors.white, fontSize: 12)),
+          const Spacer(),
+          _barButton('导出', () async {
+            await ctrl.store.exportPlanText(ctrl.plan.toPlanFile());
+            showToast('VK plan exported');
+          }),
+          _barButton('导入', () async {
+            final text = await ctrl.store.importPlanText();
+            if (text == null) {
+              showToast('No plan to import');
+              return;
+            }
+            try {
+              await ctrl.replacePlan(VKPlan.fromPlanFile(text));
+              showToast('VK plan imported');
+            } catch (_) {
+              showToast('Invalid VK plan');
+            }
+          }),
+          _barButton('默认', () async {
+            await ctrl.replacePlan(buildDefaultVKPlan());
+            showToast('VK plan reset');
+          }),
+          _barButton('完成', () {
+            ctrl.savePlan();
+            _toggleEdit();
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _barButton(String label, VoidCallback onPressed) {
+    return TextButton(
+      onPressed: onPressed,
+      child: Text(label, style: const TextStyle(color: Colors.white)),
+    );
+  }
+}

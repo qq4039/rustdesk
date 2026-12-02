@@ -8,6 +8,9 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key/vk_overlay.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key/vk_store.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key/vk_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -107,6 +110,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
 
+  // Virtual key (game-style key mapping) overlay controller.
+  VKOverlayController? _vkController;
+
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
@@ -140,6 +146,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     gFFI.inputModel.listenToMouse(true);
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
+    VKOverlayController.load().then((c) {
+      if (mounted) setState(() => _vkController = c);
+    });
     keyboardSubscription =
         keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
     gFFI.chatModel
@@ -642,6 +651,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   onPressed: openKeyboard),
                               IconButton(
                                 color: Colors.white,
+                                icon: const Icon(Icons.games),
+                                tooltip: 'Virtual key mapping',
+                                onPressed: _toggleVirtualKeys,
+                              ),
+                              IconButton(
+                                color: Colors.white,
                                 icon: const Icon(Icons.build),
                                 onPressed: () => gFFI.dialogManager
                                     .toggleMobileActionsOverlay(ffi: gFFI),
@@ -652,6 +667,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
+                              IconButton(
+                                color: Colors.white,
+                                icon: const Icon(Icons.games),
+                                tooltip: 'Virtual key mapping',
+                                onPressed: _toggleVirtualKeys,
+                              ),
                               if (bind.mainGetBuildinOption(
                                       key: kOptionHideToolbarKeyboardSettings) !=
                                   'Y')
@@ -772,6 +793,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           } else {
             paints.add(FloatingMouseWidgets(
               ffi: gFFI,
+            ));
+          }
+          // Virtual key mapping overlay (game-style touch controls).
+          final vk = _vkController;
+          if (vk != null) {
+            paints.add(Positioned.fill(
+              child: VKOverlay(controller: vk, inputModel: inputModel),
             ));
           }
           return paints;
@@ -951,6 +979,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         menus[index].onPressed?.call();
       }
     });
+  }
+
+  /// Toggle the virtual key (game-style key mapping) overlay.
+  void _toggleVirtualKeys() {
+    final vk = _vkController;
+    if (vk == null) return;
+    setState(() => vk.toggleEnabled());
+    showToast(vk.enabled ? 'Virtual keys on' : 'Virtual keys off');
   }
 
   /// aka changeTouchMode
