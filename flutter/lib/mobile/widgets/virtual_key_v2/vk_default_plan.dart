@@ -5,8 +5,8 @@
 //   left bottom: G / H
 //   right column: 数字 / F1 / 挂机
 //   right bottom: Als / 马
-// v2 additionally keeps the WASD joystick (rendered by the v2 overlay) and
-// the new touch gestures; it only changes the key layout to the fixed plan.
+// v2 keeps the new touch gestures of remote_input_v2.dart; the joystick
+// (W+A+S+D) has been removed from the layout on request.
 
 import 'vk_model.dart';
 
@@ -14,16 +14,6 @@ VKPlan buildDefaultVKPlan() {
   return VKPlan(
     configInfo: const VKConfigInfo(name: '固定按键方案', source: 'rustdesk'),
     virtualKeys: [
-      // ---- joystick (v2) ----
-      // Kept from the v2 plan; the overlay renders it as a d-pad. Positioned
-      // just right of the left key column so the two do not overlap.
-      VirtualKey(
-        label: 'W+A+S+D',
-        displayName: 'wasd',
-        type: VKType.directionSwipeHold,
-        icon: VKIcon(position: VKPosition(relX: 20.4, relY: 72.3), radius: 70),
-      ),
-
       // ---- left column ----
       _single('ESCAPE', 'Esc', 3.7, 6.2),
       // Mouse icon: HOLD it, then tap anywhere else on the canvas to send a
@@ -43,9 +33,9 @@ VKPlan buildDefaultVKPlan() {
       _single('H', 'H', 16.9, 92.8),
 
       // ---- right column ----
-      // 数字: press 9 five times, then Enter.
+      // 数字: press 9 five times, then Enter, then a space.
       VirtualKey(
-        label: 'MACRO:9,9,9,9,9,ENTER',
+        label: 'MACRO:9,9,9,9,9,ENTER,SPACE',
         displayName: '数字',
         type: VKType.macroSequence,
         macroSteps: const [
@@ -55,6 +45,7 @@ VKPlan buildDefaultVKPlan() {
           VKMacroStep(label: '9'),
           VKMacroStep(label: '9'),
           VKMacroStep(label: 'ENTER'),
+          VKMacroStep(label: 'SPACE'),
         ],
         icon: VKIcon(position: VKPosition(relX: 96.5, relY: 28.0), radius: 22),
       ),
