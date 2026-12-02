@@ -190,30 +190,77 @@ class VKDispatcher {
     }
   }
 
-  /// Fire each key in a comma-separated list in order, with a short gap so
-  /// the controlled side receives them as distinct presses.
+  /// Fire each key in a comma-separated list in order.
+  ///
+  /// The gap between two steps matches NetEase UU: its macro runner advances
+  /// the progress bar in 500ms slices (`rsub-int v11, v12, 500` in
+  /// `Lwd/j.invokeSuspend`) and accounts 85ms per `click` step, so keys are
+  /// spaced widely enough for the controlled side to register them as
+  /// separate presses. A too small gap makes the peer swallow the events.
   Future<void> _runMacro(String spec) async {
+    const stepGap = Duration(milliseconds: 500);
     for (final part in spec.split(',')) {
       final label = part.trim();
       if (label.isEmpty) continue;
       await tap(label);
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await Future<void>.delayed(stepGap);
     }
   }
 
   /// Hold the modifier(s), tap the final key, then release in reverse order.
+  ///
+  /// RustDesk's legacy keyboard mode cannot keep a modifier "held" by sending
+  /// a key-down for it: the peer only treats an event as a press when
+  /// `key_event.press` is set (`is_press = me.press` in
+  /// `src/server/connection.rs`), and a modifier is excluded from that path
+  /// entirely. Modifiers therefore have to travel in the `modifiers` field,
+  /// which RustDesk fills from the modifier flags on [InputModel].
+  ///
+  /// So we raise the modifier flags around the main key instead of sending
+  /// separate down/up events for the modifier.
   Future<void> _runCombo(String spec) async {
     final parts = spec.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
     if (parts.isEmpty) return;
     final modifiers = parts.sublist(0, parts.length - 1);
     final mainKey = parts.last;
-    for (final m in modifiers) {
-      await down(m);
+    final restore = _raiseModifiers(modifiers);
+    try {
+      await tap(mainKey);
+    } finally {
+      restore();
     }
-    await tap(mainKey);
-    for (final m in modifiers.reversed) {
-      await up(m);
+  }
+
+  /// Set the modifier flags on [InputModel] for the given labels and return a
+  /// callback that restores the previous values.
+  void Function() _raiseModifiers(List<String> labels) {
+    final oldAlt = inputModel.alt;
+    final oldCtrl = inputModel.ctrl;
+    final oldShift = inputModel.shift;
+    for (final label in labels) {
+      switch (label.toUpperCase()) {
+        case 'ALT_LEFT':
+        case 'ALT_RIGHT':
+        case 'ALT':
+          inputModel.alt = true;
+          break;
+        case 'CTRL_LEFT':
+        case 'CTRL_RIGHT':
+        case 'CTRL':
+          inputModel.ctrl = true;
+          break;
+        case 'SHIFT_LEFT':
+        case 'SHIFT_RIGHT':
+        case 'SHIFT':
+          inputModel.shift = true;
+          break;
+      }
     }
+    return () {
+      inputModel.alt = oldAlt;
+      inputModel.ctrl = oldCtrl;
+      inputModel.shift = oldShift;
+    };
   }
 
   /// Key-down phase (for press-and-hold / d-pad / drag).
