@@ -7,6 +7,8 @@
 //   - scroll(y)                      -> mouse wheel
 // No Rust-side changes are required; only the Flutter overlay is new.
 
+import 'dart:async';
+
 import '../../../models/input_model.dart';
 
 /// A resolved action for a UU label.
@@ -167,13 +169,50 @@ class VKDispatcher {
   VKDispatcher(this.inputModel);
 
   /// A plain tap: press and release a key / click a mouse button.
+  ///
+  /// Labels may encode a sequence (`MACRO:A,B,C`) or a chord
+  /// (`COMBO:MOD,KEY`), which are expanded here before normal resolution.
   Future<void> tap(String label) async {
+    if (label.startsWith('MACRO:')) {
+      await _runMacro(label.substring('MACRO:'.length));
+      return;
+    }
+    if (label.startsWith('COMBO:')) {
+      await _runCombo(label.substring('COMBO:'.length));
+      return;
+    }
     final action = resolveLabel(label);
     if (action == null) return;
     if (action is VKKeyAction) {
       inputModel.inputKey(action.keyName, press: true);
     } else if (action is VKMouseButtonAction) {
       await inputModel.tap(action.mouseButtons);
+    }
+  }
+
+  /// Fire each key in a comma-separated list in order, with a short gap so
+  /// the controlled side receives them as distinct presses.
+  Future<void> _runMacro(String spec) async {
+    for (final part in spec.split(',')) {
+      final label = part.trim();
+      if (label.isEmpty) continue;
+      await tap(label);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+  }
+
+  /// Hold the modifier(s), tap the final key, then release in reverse order.
+  Future<void> _runCombo(String spec) async {
+    final parts = spec.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    if (parts.isEmpty) return;
+    final modifiers = parts.sublist(0, parts.length - 1);
+    final mainKey = parts.last;
+    for (final m in modifiers) {
+      await down(m);
+    }
+    await tap(mainKey);
+    for (final m in modifiers.reversed) {
+      await up(m);
     }
   }
 
