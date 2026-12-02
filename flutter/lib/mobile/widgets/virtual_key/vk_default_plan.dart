@@ -31,9 +31,9 @@ VKPlan buildDefaultVKPlan() {
       _single('H', 'H', 16.9, 92.8),
 
       // ---- right column ----
-      // 数字: press 9 five times, then Enter.
+      // 数字: press 9 five times, then Enter, then a space.
       VirtualKey(
-        label: 'MACRO:9,9,9,9,9,ENTER',
+        label: 'MACRO:9,9,9,9,9,ENTER,SPACE',
         displayName: '数字',
         type: VKType.macroSequence,
         macroSteps: const [
@@ -43,6 +43,7 @@ VKPlan buildDefaultVKPlan() {
           VKMacroStep(label: '9'),
           VKMacroStep(label: '9'),
           VKMacroStep(label: 'ENTER'),
+          VKMacroStep(label: 'SPACE'),
         ],
         icon: VKIcon(position: VKPosition(relX: 96.5, relY: 28.0), radius: 22),
       ),
