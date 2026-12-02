@@ -15,6 +15,10 @@ import 'vk_dispatcher.dart';
 import 'vk_model.dart';
 import 'vk_store.dart';
 
+/// Maximum movement (logical pixels) that still counts as a tap when the
+/// mouse-icon modifier is held.
+const double kRightClickSlop = 24.0;
+
 /// Controller holding the active plan and edit state. Kept outside the widget
 /// so it survives rebuilds of the remote page.
 class VKOverlayController {
@@ -53,7 +57,6 @@ class VKOverlayController {
 /// Per-key gesture state for a single pointer.
 class _KeyPointerState {
   bool dragging = false;
-  String heldDirection = '';
   double lastScrollY = 0;
   Offset lastDragPos = Offset.zero;
 }
@@ -76,9 +79,13 @@ class VKOverlay extends StatefulWidget {
 
 class _VKOverlayState extends State<VKOverlay> {
   late VKDispatcher _dispatcher;
-  final _KeyPointerState _dpad = _KeyPointerState();
   final _KeyPointerState _drag = _KeyPointerState();
   final _KeyPointerState _scroll = _KeyPointerState();
+
+  /// Global position where each active pointer went down. Used to tell a
+  /// second finger that tapped the canvas apart from the finger that holds
+  /// the mouse-icon key.
+  final Map<int, Offset> _pointerDownPositions = {};
 
   VKOverlayController get ctrl => widget.controller;
 
@@ -96,15 +103,13 @@ class _VKOverlayState extends State<VKOverlay> {
   }
 
   void _releaseAll() {
-    _dispatcher.releaseDirections();
-    _dpad.heldDirection = '';
     if (_drag.dragging) {
       // Best-effort: release the primary mouse button if a drag was active.
       _dispatcher.up('MOUSE_PRIMARY');
       _drag.dragging = false;
     }
     if (vkRightClickModifierHeld) {
-      vkRightClickModifierHeld = false;
+      vkResetRightClickModifier();
     }
   }
 
@@ -134,34 +139,6 @@ class _VKOverlayState extends State<VKOverlay> {
     setState(() => ctrl.plan.virtualKeys[idx] = updated);
   }
 
-  // ---- d-pad / joystick ---------------------------------------------------
-
-  /// [pos] and [center] are in the same coordinate space (global).
-  void _dpadMove(Offset pos, Offset center, double radius) {
-    final dx = pos.dx - center.dx;
-    final dy = pos.dy - center.dy;
-    final dead = radius * 0.18;
-    String dir = '';
-    if (dx.abs() > dead || dy.abs() > dead) {
-      if (dx.abs() > dy.abs()) {
-        dir = dx > 0 ? 'D' : 'A';
-      } else {
-        dir = dy > 0 ? 'S' : 'W';
-      }
-    }
-    if (dir == _dpad.heldDirection) return;
-    if (_dpad.heldDirection.isNotEmpty) _dispatcher.up(_dpad.heldDirection);
-    _dpad.heldDirection = dir;
-    if (dir.isNotEmpty) _dispatcher.down(dir);
-  }
-
-  void _endDpad() {
-    if (_dpad.heldDirection.isNotEmpty) {
-      _dispatcher.up(_dpad.heldDirection);
-      _dpad.heldDirection = '';
-    }
-  }
-
   // ---- scroll -------------------------------------------------------------
 
   void _scrollMove(Offset pos, VirtualKey key) {
@@ -182,6 +159,8 @@ class _VKOverlayState extends State<VKOverlay> {
 
       for (final key in ctrl.plan.virtualKeys) {
         if (!key.icon.visibility) continue;
+        // The joystick (d-pad) is not part of the fixed layout any more.
+        if (key.type == VKType.directionSwipeHold) continue;
         final cx = canvas.width * key.icon.position.relX / 100;
         final cy = canvas.height * key.icon.position.relY / 100;
         final radius = key.icon.radius;
@@ -190,7 +169,7 @@ class _VKOverlayState extends State<VKOverlay> {
           top: cy - radius,
           width: radius * 2,
           height: radius * 2,
-          child: _buildKey(key, radius, canvas, Offset(cx, cy)),
+          child: _buildKey(key, radius, canvas),
         ));
       }
 
@@ -203,14 +182,44 @@ class _VKOverlayState extends State<VKOverlay> {
         ));
       }
 
-      return Stack(children: children);
+      // Full-screen raw pointer observer: detects the second finger's tap on
+      // the canvas while the mouse-icon key is held, which the canvas' tap
+      // recogniser does not report reliably in that situation.
+      return Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onPointerDown,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerCancel,
+        child: Stack(children: children),
+      );
     });
   }
 
-  Widget _buildKey(
-      VirtualKey key, double radius, Size canvas, Offset canvasCenter) {
+  // ---- pointer tracking / right click -------------------------------------
+
+  void _onPointerDown(PointerDownEvent e) {
+    _pointerDownPositions[e.pointer] = e.position;
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    _pointerDownPositions.remove(e.pointer);
+  }
+
+  /// A pointer that goes up while the mouse-icon key is held, and that did not
+  /// start on the icon itself, is a right click on the remote canvas.
+  void _onPointerUp(PointerUpEvent e) {
+    final start = _pointerDownPositions.remove(e.pointer);
+    if (!vkRightClickModifierHeld) return;
+    // The finger that holds the mouse icon must not trigger the click.
+    if (e.pointer == vkRightClickModifierPointer) return;
+    // Only a tap (no significant movement) counts as a click.
+    if (start != null && (e.position - start).distance > kRightClickSlop) return;
+    vkConsumeRightClick();
+    _dispatcher.tap('MOUSE_SECONDARY');
+  }
+
+  Widget _buildKey(VirtualKey key, double radius, Size canvas) {
     final isWheel = key.type == VKType.directionalMouseScroll;
-    final isDpad = key.type == VKType.directionSwipeHold;
     final isModifier = key.label == 'RMB_MODIFIER';
     final color = ctrl.editing
         ? Colors.orange.withOpacity(0.35)
@@ -225,18 +234,16 @@ class _VKOverlayState extends State<VKOverlay> {
             : null,
       ),
       alignment: Alignment.center,
-      child: isDpad
-          ? Icon(Icons.games, color: Colors.white70, size: radius * 0.7)
-          : isModifier
-              ? Icon(Icons.mouse, color: Colors.white, size: radius * 1.1)
-              : Text(
-                  key.displayName,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: (radius * 0.55).clamp(9.0, 16.0),
-                  ),
-                ),
+      child: isModifier
+          ? Icon(Icons.mouse, color: Colors.white, size: radius * 1.1)
+          : Text(
+              key.displayName,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: (radius * 0.55).clamp(9.0, 16.0),
+              ),
+            ),
     );
 
     if (ctrl.editing) {
@@ -244,24 +251,6 @@ class _VKOverlayState extends State<VKOverlay> {
         behavior: HitTestBehavior.opaque,
         onLongPress: _toggleEdit,
         onPanUpdate: (d) => _onDragUpdate(key, d, canvas),
-        child: visual,
-      );
-    }
-
-    if (isDpad) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onLongPress: _toggleEdit,
-        onPanStart: (d) {
-          final keyCenterGlobal = _keyCenterGlobal(canvasCenter, radius);
-          _dpadMove(d.globalPosition, keyCenterGlobal, radius);
-        },
-        onPanUpdate: (d) {
-          final keyCenterGlobal = _keyCenterGlobal(canvasCenter, radius);
-          _dpadMove(d.globalPosition, keyCenterGlobal, radius);
-        },
-        onPanEnd: (_) => _endDpad(),
-        onPanCancel: _endDpad,
         child: visual,
       );
     }
@@ -280,12 +269,14 @@ class _VKOverlayState extends State<VKOverlay> {
     // send a right click. No key/mouse event is sent by this key itself.
     if (isModifier) {
       // Use raw pointer events so holding this key does not compete in the
-      // gesture arena with a second finger tapping the canvas below.
+      // gesture arena with a second finger tapping the canvas below. The
+      // pointer id is tracked (like NetEase UU does) so that lifting some
+      // other finger does not cancel the modifier.
       return Listener(
         behavior: HitTestBehavior.opaque,
-        onPointerDown: (_) => vkRightClickModifierHeld = true,
-        onPointerUp: (_) => vkRightClickModifierHeld = false,
-        onPointerCancel: (_) => vkRightClickModifierHeld = false,
+        onPointerDown: (e) => vkHoldRightClickModifier(e.pointer),
+        onPointerUp: (e) => vkReleaseRightClickModifier(e.pointer),
+        onPointerCancel: (e) => vkReleaseRightClickModifier(e.pointer),
         child: visual,
       );
     }
@@ -338,15 +329,6 @@ class _VKOverlayState extends State<VKOverlay> {
           : null,
       child: visual,
     );
-  }
-
-  /// The overlay's global origin plus the key's canvas-local center.
-  Offset _keyCenterGlobal(Offset canvasCenter, double radius) {
-    final box = context.findRenderObject();
-    if (box is RenderBox) {
-      return box.localToGlobal(canvasCenter);
-    }
-    return canvasCenter;
   }
 
   Widget _buildEditBar(BuildContext context) {
