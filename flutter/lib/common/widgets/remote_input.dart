@@ -12,6 +12,7 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
 import './gestures.dart';
+import './vk_modifier.dart';
 
 class RawKeyFocusScope extends StatelessWidget {
   final FocusNode? focusNode;
@@ -162,6 +163,16 @@ class _RawTouchGestureDetectorRegionState
     if (inputModel.shouldIgnoreTouchTap(d.globalPosition)) {
       return;
     }
+    // Virtual-key mouse-icon modifier held: tap = right click. onTap() below
+    // is told to suppress its left click, so this fires exactly once.
+    if (vkRightClickModifierHeld) {
+      if (handleTouch) {
+        await ffi.cursorModel
+            .move(d.localPosition.dx, d.localPosition.dy);
+      }
+      await inputModel.tap(MouseButtons.right);
+      return;
+    }
     if (handleTouch) {
       final isMoved =
           await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
@@ -182,6 +193,11 @@ class _RawTouchGestureDetectorRegionState
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
     final lastPos = _lastTapDownGlobalPosition;
     if (lastPos != null && inputModel.shouldIgnoreTouchTap(lastPos)) {
+      return;
+    }
+    // Virtual-key mouse-icon modifier held: the right click was already sent
+    // by onTapUp; just suppress the normal left click here (mouse mode).
+    if (vkRightClickModifierHeld) {
       return;
     }
     if (!handleTouch) {
