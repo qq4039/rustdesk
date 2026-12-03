@@ -6,8 +6,14 @@
 //   right column: 数字 / F1 / 挂机
 //   right bottom: Als / 马
 
+import '../../../common/widgets/vk_uu_presets.dart';
 import 'vk_model.dart';
 
+/// The plan the user sees when the overlay is opened for the first time.
+///
+/// It mirrors the user's screenshot: Esc / mouse icon / F4 / F2 / F5 on the
+/// left, G / H at the bottom left, 数字 / F1 / 挂机 on the right and
+/// Als / 马 at the bottom right.
 VKPlan buildDefaultVKPlan() {
   return VKPlan(
     configInfo: const VKConfigInfo(name: '固定按键方案', source: 'rustdesk'),
@@ -83,4 +89,43 @@ VirtualKey _single(String label, String displayName, double relX, double relY,
     type: VKType.singleKey,
     icon: VKIcon(position: VKPosition(relX: relX, relY: relY), radius: radius),
   );
+}
+
+/// The plan NetEase UU ships as its own default
+/// (`assets/vkplan/default_vk_plan.json` inside the UU APK).
+///
+/// The joystick entry ("W+A+S+D") is dropped: RustDesk has no equivalent
+/// and the overlay does not render joystick keys.
+VKPlan buildUUPresetPlan() {
+  final plan = VKPlan.fromPlanFile(uuDefaultPlanJson);
+  return VKPlan(
+    configInfo: plan.configInfo,
+    virtualKeys: plan.virtualKeys
+        .where((k) => k.label != uuJoystickLabel)
+        .toList(),
+  );
+}
+
+/// All built-in plans the user can pick from in the editor.
+enum VKPreset {
+  /// The layout the user described for this project.
+  custom,
+
+  /// The default plan of NetEase UU.
+  uu,
+}
+
+const List<({VKPreset preset, String name})> vkPresets = [
+  (preset: VKPreset.custom, name: '固定按键方案'),
+  (preset: VKPreset.uu, name: 'UU 默认方案'),
+];
+
+/// Build the plan for the given [preset].
+VKPlan buildPresetPlan(VKPreset preset) {
+  switch (preset) {
+    case VKPreset.uu:
+      return buildUUPresetPlan();
+    case VKPreset.custom:
+      return buildDefaultVKPlan();
+  }
 }
