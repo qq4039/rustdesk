@@ -214,7 +214,9 @@ class _RawTouchGestureDetectorRegionState
           return;
         }
         _activePointers.add(e.pointer);
-        if (_activePointers.size > 1) {
+        // `Set` has no `size` getter (that is a `List` property); the number
+        // of elements is `length`.
+        if (_activePointers.length > 1) {
           // A second finger: this is a multi finger gesture. Give up the
           // single finger handling (and release the mouse button if we
           // already pressed it).
