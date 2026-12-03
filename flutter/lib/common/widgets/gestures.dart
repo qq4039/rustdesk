@@ -135,7 +135,6 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
             localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
       }
     }
-
     if (_currentState == GestureState.none ||
         _currentState == GestureState.oneFingerPan) {
       // Nothing pending: start immediately so no movement is lost.
