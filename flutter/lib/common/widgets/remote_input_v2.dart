@@ -103,20 +103,62 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
-  // v2: hold a finger briefly before sliding => simulate mouse movement;
-  // sliding immediately => pan the remote screen.
+
+  // v2 redefines the single finger interaction into a ladder of four levels,
+  // decided by the delay between the finger going down and the finger
+  // starting to slide:
+  //   * slide right away               -> drag the screen (pan the canvas)
+  //   * press, then slide              -> hold the left mouse button and drag
+  //   * press, wait, then slide        -> move the mouse cursor
+  //   * tap (no slide at all)          -> left mouse click
   //
-  // The threshold follows Android's own long-press timeout
-  // (ViewConfiguration.getLongPressTimeout() == 500ms), which is the same
-  // "press and wait" notion NetEase UU uses for its hold gestures.
-  static const int kHoldToMouseMoveMs = 500;
-  // Timestamp of the *pointer* that went down, recorded from raw pointer
-  // events. The tap recogniser cannot be used for this: when the finger
-  // starts sliding the tap gesture is rejected by the arena, so its
-  // onTapDown never fires and the elapsed time would always look like "held
-  // long enough".
-  int _pointerDownTs = 0;
-  bool _touchMouseMoveMode = false;
+  // The two thresholds come from the timing UU uses:
+  //   * 100 ms  - Flutter's kPressTimeout, i.e. when a press is recognised.
+  //               A slide that starts before that is a plain slide.
+  //   * 300 ms  - UU's "click time" window (`LYa/a.e()`, also used by its tap
+  //               detector `LWa/b`). A slide that starts after that window is
+  //               no longer a click, it moves the mouse instead.
+  enum OneFingerGesture {
+    none,
+    dragScreen,
+    dragWithButton,
+    moveMouse,
+  }
+
+  static const int kPressDelayMs = 100; // Flutter kPressTimeout
+  static const int kClickTimeMs = 300; // UU's click time window
+  // How far the finger has to travel before it counts as "the finger started
+  // to slide". Small enough to detect the very beginning of the slide, big
+  // enough that a resting finger does not trigger it by jitter.
+  static const double kMoveStartSlop = 8.0;
+
+  // Raw pointer bookkeeping. The tap recogniser cannot be used for this: when
+  // the finger starts sliding the tap gesture is rejected by the arena, so its
+  // onTapDown never fires and the elapsed time would always look like
+  // "held long enough".
+  //
+  // All timestamps come from `PointerEvent.timeStamp`, the engine's monotonic
+  // clock, so they are directly comparable with each other.
+  int? _oneFingerPointer;
+  int? _oneFingerDownMs;
+  int? _oneFingerSlideMs;
+  Offset? _oneFingerDownPos;
+  // The finger slid during this gesture, so it must not end up as a click.
+  // The flag is kept until the next pointer down, because the tap callback
+  // may be invoked after the pointer up event was dispatched.
+  bool _oneFingerSuppressTap = false;
+  // The left mouse button is currently held down by the "drag with button"
+  // level, so it has to be released when the gesture ends.
+  bool _oneFingerMouseDown = false;
+  // The long press recogniser won the gesture arena (after 500ms), so the tap
+  // recogniser was rejected and no click will be sent by the arena. The
+  // click has to be sent by the ladder instead.
+  bool _oneFingerLongPress = false;
+  // The gesture the current one finger interaction resolved to.
+  OneFingerGesture _oneFingerGesture = OneFingerGesture.none;
+  // All pointers currently on the screen. More than one means a multi finger
+  // gesture, which cancels the single finger handling.
+  final Set<int> _activePointers = <int>{};
   Offset _doubleFinerTapPosition = Offset.zero;
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -134,19 +176,198 @@ class _RawTouchGestureDetectorRegionState
 
   @override
   Widget build(BuildContext context) {
-    // A raw Listener records when the finger actually went down. The tap
-    // recogniser is not usable for that (see kHoldToMouseMoveMs).
+    // v2 handles the single finger interaction from the raw pointer events
+    // instead of the gesture arena:
+    //   * the arena cannot tell us how long the finger rested before it
+    //     started to slide (the tap recogniser is rejected as soon as the
+    //     finger moves, so its onTapDown never fires);
+    //   * the long press recogniser wins the arena after 500ms and would
+    //     swallow all further pan updates, which is exactly what the
+    //     "press, wait, then slide" level needs.
+    // Raw pointer events are delivered no matter who wins the arena, so the
+    // four levels can be decided reliably here.
     return Listener(
       behavior: HitTestBehavior.deferToChild,
       onPointerDown: (e) {
-        _pointerDownTs = e.timeStamp.inMilliseconds;
+        if (!isMobile) {
+          // Desktop keeps the original gesture-arena driven behaviour.
+          return;
+        }
+        // A pointer that goes down on a virtual key belongs to the overlay,
+        // not to the canvas: dragging a key must not pan the remote screen.
+        final hitTestKey = vkHitTestVirtualKey;
+        if (hitTestKey != null && hitTestKey(e.localPosition)) {
+          return;
+        }
+        _activePointers.add(e.pointer);
+        if (_activePointers.size > 1) {
+          // A second finger: this is a multi finger gesture. Give up the
+          // single finger handling (and release the mouse button if we
+          // already pressed it).
+          _abortOneFingerGesture();
+          return;
+        }
+        _oneFingerPointer = e.pointer;
+        // e.timeStamp is a monotonic engine clock, consistent for all pointer
+        // events of the same gesture.
+        _oneFingerDownMs = e.timeStamp.inMilliseconds;
+        _oneFingerSlideMs = null;
+        _oneFingerDownPos = e.localPosition;
+        _oneFingerGesture = OneFingerGesture.none;
+        _oneFingerSuppressTap = false;
       },
-      onPointerUp: (e) {},
+      onPointerMove: (e) {
+        if (e.pointer != _oneFingerPointer) {
+          return;
+        }
+        if (_oneFingerSlideMs != null) {
+          _onOneFingerSlide(e);
+          return;
+        }
+        final downPos = _oneFingerDownPos;
+        if (downPos == null) {
+          return;
+        }
+        if ((e.localPosition - downPos).distance <= kMoveStartSlop) {
+          // Still within the slop: the finger has not started to slide yet.
+          return;
+        }
+        _oneFingerSlideMs = e.timeStamp.inMilliseconds;
+        final downMs = _oneFingerDownMs ?? _oneFingerSlideMs!;
+        final heldMs = _oneFingerSlideMs! - downMs;
+        if (heldMs < kPressDelayMs) {
+          // Slid right away: drag the screen.
+          _oneFingerGesture = OneFingerGesture.dragScreen;
+        } else if (heldMs <= kClickTimeMs) {
+          // Pressed, then slid: hold the left mouse button and drag.
+          _oneFingerGesture = OneFingerGesture.dragWithButton;
+        } else {
+          // Pressed, waited, then slid: move the mouse cursor.
+          _oneFingerGesture = OneFingerGesture.moveMouse;
+        }
+        // The finger slid, so this gesture must not end up as a click.
+        _oneFingerSuppressTap = true;
+        _startOneFingerGesture(e);
+      },
+      onPointerUp: (e) {
+        _activePointers.remove(e.pointer);
+        if (e.pointer != _oneFingerPointer) {
+          return;
+        }
+        _endOneFingerGesture();
+      },
+      onPointerCancel: (e) {
+        _activePointers.remove(e.pointer);
+        if (e.pointer != _oneFingerPointer) {
+          return;
+        }
+        _abortOneFingerGesture();
+      },
       child: RawGestureDetector(
         child: widget.child,
         gestures: makeGestures(context),
       ),
     );
+  }
+
+  // The finger started to slide: start the action of the resolved level.
+  Future<void> _startOneFingerGesture(PointerMoveEvent e) async {
+    switch (_oneFingerGesture) {
+      case OneFingerGesture.dragScreen:
+        // Dragging the screen only pans the canvas, nothing to start.
+        break;
+      case OneFingerGesture.dragWithButton:
+        // Press and hold the left mouse button, then drag with it.
+        if (handleTouch) {
+          // Put the remote cursor where the finger went down first, so the
+          // drag starts from the pressed position.
+          final downPos = _oneFingerDownPos;
+          if (downPos != null) {
+            await ffi.cursorModel.move(downPos.dx, downPos.dy);
+          }
+        }
+        await inputModel.sendMouse('down', MouseButtons.left);
+        _oneFingerMouseDown = true;
+        break;
+      case OneFingerGesture.moveMouse:
+      case OneFingerGesture.none:
+        break;
+    }
+  }
+
+  // The finger is sliding: apply the action of the resolved level.
+  Future<void> _onOneFingerSlide(PointerMoveEvent e) async {
+    switch (_oneFingerGesture) {
+      case OneFingerGesture.dragScreen:
+        if (canvasLocked) {
+          return;
+        }
+        ffi.canvasModel.panX(e.delta.dx);
+        ffi.canvasModel.panY(e.delta.dy);
+        break;
+      case OneFingerGesture.dragWithButton:
+      case OneFingerGesture.moveMouse:
+        if (handleTouch) {
+          // Touch mode: the remote cursor follows the finger.
+          await ffi.cursorModel.move(e.localPosition.dx, e.localPosition.dy);
+        } else {
+          // Mouse mode: move the remote cursor relatively.
+          await ffi.cursorModel.updatePan(e.delta, e.localPosition, false);
+        }
+        break;
+      case OneFingerGesture.none:
+        break;
+    }
+  }
+
+  // The finger was lifted: finish the action of the resolved level.
+  Future<void> _endOneFingerGesture() async {
+    if (_oneFingerMouseDown) {
+      _oneFingerMouseDown = false;
+      await inputModel.sendMouse('up', MouseButtons.left);
+    }
+    // A press that was held long enough for the long press recogniser to win
+    // the arena never reaches the tap callback, so the click is sent here.
+    if (_oneFingerLongPress &&
+        _oneFingerGesture == OneFingerGesture.none &&
+        !_oneFingerSuppressTap) {
+      _oneFingerSuppressTap = true;
+      await _sendOneFingerClick();
+    }
+    _resetOneFingerGesture();
+  }
+
+  // A plain single finger tap: left mouse click at the tap position.
+  Future<void> _sendOneFingerClick() async {
+    final downPos = _oneFingerDownPos;
+    if (handleTouch) {
+      if (downPos != null) {
+        await ffi.cursorModel.move(downPos.dx, downPos.dy);
+      }
+      await inputModel.tapDown(MouseButtons.left);
+      await inputModel.tapUp(MouseButtons.left);
+    } else {
+      await inputModel.tap(MouseButtons.left);
+    }
+  }
+
+  // The gesture was cancelled (second finger, or the pointer was cancelled).
+  Future<void> _abortOneFingerGesture() async {
+    if (_oneFingerMouseDown) {
+      _oneFingerMouseDown = false;
+      await inputModel.sendMouse('up', MouseButtons.left);
+    }
+    // A multi finger gesture must never end up as a click.
+    _oneFingerSuppressTap = true;
+    _resetOneFingerGesture();
+  }
+
+  void _resetOneFingerGesture() {
+    _oneFingerPointer = null;
+    _oneFingerDownMs = null;
+    _oneFingerSlideMs = null;
+    _oneFingerDownPos = null;
+    _oneFingerGesture = OneFingerGesture.none;
   }
 
   bool isNotTouchBasedDevice() {
@@ -177,6 +398,13 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTapUp(TapUpDetails d) async {
+    // The finger slid during this gesture: the single finger ladder already
+    // performed the action (drag the screen / drag with button / move the
+    // mouse), so this must not become a click.
+    if (_oneFingerSuppressTap) {
+      _lastTapDownDetails = null;
+      return;
+    }
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     if (isNotTouchBasedDevice()) {
@@ -216,6 +444,10 @@ class _RawTouchGestureDetectorRegionState
 
   onTap() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The finger slid during this gesture: not a click.
+    if (_oneFingerSuppressTap) {
       return;
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
@@ -283,6 +515,15 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // v2, mobile: the single finger ladder defines the behaviour of a long
+    // press (press + wait + slide => move the mouse). The arena long press
+    // must not send an extra left button down here.
+    if (isMobile) {
+      // Remember it: the tap recogniser has been rejected by the arena, so
+      // the click has to be sent by the ladder when the finger is lifted.
+      _oneFingerLongPress = true;
+      return;
+    }
     if (handleTouch) {
       _lastPosOfDoubleTapDown = d.localPosition;
       _cacheLongPressPosition = d.localPosition;
@@ -302,6 +543,11 @@ class _RawTouchGestureDetectorRegionState
 
   onLongPressUp() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // v2, mobile: no left button is pressed by the long press, so no mouse
+    // up must be sent either.
+    if (isMobile) {
       return;
     }
     if (handleTouch) {
@@ -383,30 +629,19 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
+  // v2: the single finger interaction on mobile is fully driven by the raw
+  // pointer events in `build()` (see `_startOneFingerGesture` /
+  // `_onOneFingerSlide`), so the gesture arena based one finger pan is not
+  // used on mobile anymore. It is kept for desktop, where the arena
+  // behaviour is unchanged.
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
+    if (isMobile) {
+      return;
+    }
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
     if (isNotTouchBasedDevice()) {
-      return;
-    }
-    // v2, mobile touch mode:
-    //   - slide immediately => pan the remote screen;
-    //   - hold briefly (kHoldToMouseMoveMs) then slide => mouse move.
-    // No mouse down / cursor tracking is performed in either case.
-    if (handleTouch && isMobile) {
-      _touchModePanStarted = true;
-      // Decide from the raw pointer-down timestamp whether the finger was
-      // held long enough before it started sliding.
-      final heldMs = _pointerDownTs > 0
-          ? DateTime.now().millisecondsSinceEpoch - _pointerDownTs
-          : 0;
-      _touchMouseMoveMode = heldMs >= kHoldToMouseMoveMs;
-      // A held finger may already have produced a left-down for peer-mobile
-      // long press; release it so mouse-move mode starts with no button held.
-      if (_touchMouseMoveMode && ffiModel.isPeerMobile) {
-        await inputModel.tapUp(MouseButtons.left);
-      }
       return;
     }
     if (handleTouch) {
@@ -461,27 +696,11 @@ class _RawTouchGestureDetectorRegionState
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
-    // v2, mobile touch mode:
-    //   - immediate slide => pan the remote canvas;
-    //   - hold-then-slide => relative mouse movement (no button held).
-    if (handleTouch && isMobile) {
-      if (!_touchModePanStarted) return;
-      if (_touchMouseMoveMode) {
-        await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
-      } else {
-        if (canvasLocked) return;
-        ffi.canvasModel.panX(d.delta.dx);
-        ffi.canvasModel.panY(d.delta.dy);
-      }
+    // v2, mobile: handled by the raw pointer events in `build()`.
+    if (isMobile) {
       return;
     }
     if (handleTouch && !_touchModePanStarted) {
-      return;
-    }
-    // v2, mobile mouse mode: tap + slide simulates mouse movement (relative),
-    // without pressing any mouse button.
-    if (isMobile && !handleTouch) {
-      await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
       return;
     }
     // In relative mouse mode, send delta directly without position tracking.
@@ -494,15 +713,16 @@ class _RawTouchGestureDetectorRegionState
 
   onOneFingerPanEnd(DragEndDetails d) async {
     _touchModePanStarted = false;
-    _touchMouseMoveMode = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
     if (isDesktop || isWebDesktop) {
       ffi.cursorModel.clearRemoteWindowCoords();
     }
-    // v2, mobile touch mode: panning the screen does not send mouse up.
-    if (handleTouch && isMobile) return;
+    // v2, mobile: handled by the raw pointer events in `build()`.
+    if (isMobile) {
+      return;
+    }
     if (handleTouch) {
       // In relative mouse mode, skip mouse up - matches the skipped mouse down in onOneFingerPanStart
       if (!inputModel.relativeMouseMode.value) {
@@ -517,7 +737,6 @@ class _RawTouchGestureDetectorRegionState
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
     _touchModePanStarted = false;
-    _touchMouseMoveMode = false;
   }
 
   // scale + pan event
