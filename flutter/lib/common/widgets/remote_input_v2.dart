@@ -14,6 +14,24 @@ import 'package:flutter_hbb/models/input_model.dart';
 import './gestures.dart';
 import './vk_modifier.dart';
 
+/// The four levels of the v2 single finger interaction.
+///
+/// The level is resolved from the delay between the finger going down and
+/// the finger starting to slide:
+///   * slide right away               -> drag the screen (pan the canvas)
+///   * press, then slide              -> hold the left mouse button and drag
+///   * press, wait, then slide        -> move the mouse cursor
+///   * tap (no slide at all)          -> left mouse click
+///
+/// Declared at the top level because Dart does not allow enums inside a
+/// class.
+enum OneFingerGesture {
+  none,
+  dragScreen,
+  dragWithButton,
+  moveMouse,
+}
+
 class RawKeyFocusScope extends StatelessWidget {
   final FocusNode? focusNode;
   final ValueChanged<bool>? onFocusChange;
@@ -118,13 +136,9 @@ class _RawTouchGestureDetectorRegionState
   //   * 300 ms  - UU's "click time" window (`LYa/a.e()`, also used by its tap
   //               detector `LWa/b`). A slide that starts after that window is
   //               no longer a click, it moves the mouse instead.
-  enum OneFingerGesture {
-    none,
-    dragScreen,
-    dragWithButton,
-    moveMouse,
-  }
-
+  //
+  // The enum itself lives at the top level of the file: Dart does not allow
+  // an enum to be declared inside a class.
   static const int kPressDelayMs = 100; // Flutter kPressTimeout
   static const int kClickTimeMs = 300; // UU's click time window
   // How far the finger has to travel before it counts as "the finger started
