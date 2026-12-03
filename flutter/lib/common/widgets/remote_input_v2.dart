@@ -215,6 +215,11 @@ class _RawTouchGestureDetectorRegionState
         _oneFingerDownPos = e.localPosition;
         _oneFingerGesture = OneFingerGesture.none;
         _oneFingerSuppressTap = false;
+        // A new gesture starts: the long press flag of the previous one must
+        // not leak into it, otherwise the next plain tap would send a second
+        // click (the long press branch of `_endOneFingerGesture` would fire
+        // again and the arena tap would fire as well => a double click).
+        _oneFingerLongPress = false;
       },
       onPointerMove: (e) {
         if (e.pointer != _oneFingerPointer) {
@@ -368,6 +373,7 @@ class _RawTouchGestureDetectorRegionState
     _oneFingerSlideMs = null;
     _oneFingerDownPos = null;
     _oneFingerGesture = OneFingerGesture.none;
+    _oneFingerLongPress = false;
   }
 
   bool isNotTouchBasedDevice() {
