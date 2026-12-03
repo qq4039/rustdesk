@@ -161,6 +161,64 @@ def check_in_class_declarations(toks):
     return errors
 
 
+# Members that exist on `List` / `Map` but NOT on `Set`.
+# `Set` has `length`, not `size`.
+NOT_ON_SET = ('size',)
+
+
+def _declared_set_names(toks):
+    """Names of local variables / fields declared with a `Set<...>` type."""
+    names = set()
+    for idx, (kind, text, line) in enumerate(toks):
+        if kind != 'id' or text != 'Set':
+            continue
+        # `Set<int> name = ...`  /  `final Set<int> name = ...`
+        # The identifier right after the closing angle bracket is the name.
+        j = idx + 1
+        if j < len(toks) and toks[j][0] == 'op' and toks[j][1] == '<':
+            depth = 0
+            while j < len(toks):
+                k, t, _ = toks[j]
+                if k == 'op':
+                    if t == '<':
+                        depth += 1
+                    elif t == '>':
+                        depth -= 1
+                        if depth == 0:
+                            j += 1
+                            break
+                j += 1
+        if j < len(toks) and toks[j][0] == 'id':
+            names.add(toks[j][1])
+    return names
+
+
+def check_set_api_misuse(toks):
+    """Report `someSet.size` — `Set` has no `size` getter."""
+    errors = []
+    set_names = _declared_set_names(toks)
+    if not set_names:
+        return errors
+    for idx, (kind, text, line) in enumerate(toks):
+        if kind != 'op' or text != '.':
+            continue
+        # the token before the dot
+        if idx == 0:
+            continue
+        prev_kind, prev_text, _ = toks[idx - 1]
+        if prev_kind != 'id' or prev_text not in set_names:
+            continue
+        # the token after the dot
+        if idx + 1 >= len(toks):
+            continue
+        nk, nt, nl = toks[idx + 1]
+        if nk == 'id' and nt in NOT_ON_SET:
+            errors.append(
+                f'line {nl}: {prev_text}.{nt} — `Set` has no `{nt}` getter '
+                f'(use `.length`)')
+    return errors
+
+
 def check(path):
     with open(path, encoding='utf-8') as f:
         src = f.read()
@@ -183,6 +241,8 @@ def check(path):
     for op, oline in stack:
         errors.append(f'{path}:{oline}: unclosed {op!r}')
     for e in check_in_class_declarations(toks):
+        errors.append(f'{path}:{e}')
+    for e in check_set_api_misuse(toks):
         errors.append(f'{path}:{e}')
     return errors, toks
 
