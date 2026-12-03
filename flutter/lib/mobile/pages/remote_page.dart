@@ -799,7 +799,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final vk = _vkController;
           if (vk != null) {
             paints.add(Positioned.fill(
-              child: VKOverlay(controller: vk, inputModel: inputModel),
+              child: VKOverlay(
+                controller: vk,
+                inputModel: inputModel,
+                // Move the remote mouse to the tapped position before a
+                // synthetic right click, so the click lands where the user
+                // tapped.
+                moveMouseTo: (pos) => gFFI.cursorModel.move(pos.dx, pos.dy),
+              ),
             ));
           }
           return paints;
@@ -986,7 +993,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final vk = _vkController;
     if (vk == null) return;
     setState(() => vk.toggleEnabled());
-    showToast(vk.enabled ? 'Virtual keys on' : 'Virtual keys off');
+    // No toast: switching the virtual keys on/off must not show a bubble.
   }
 
   /// aka changeTouchMode
