@@ -64,12 +64,15 @@ bool vkTakeRightClickConsumed() {
 
 /// Hit test for the virtual keys.
 ///
-/// The overlay publishes a function that tells whether a *global* screen
-/// position is on top of a virtual key. The canvas input layer uses it to
-/// ignore gestures that start on a virtual key: dragging a key (repositioning
-/// it in edit mode, or a press-and-drag mouse button) must not be mistaken
-/// for a canvas gesture.
+/// The overlay publishes a function that tells whether a position is on top
+/// of a virtual key. The canvas input layer uses it to ignore gestures that
+/// start on a virtual key: dragging a key (repositioning it in edit mode, or
+/// a press-and-drag mouse button) must not be mistaken for a canvas gesture.
+///
+/// The position is in the *local* coordinate space of the canvas (the same
+/// space the canvas gesture layer reports its pointer events in), because the
+/// overlay is laid out inside the canvas widget.
 ///
 /// The function is set while the overlay is built and cleared when the
 /// overlay is disabled or disposed, so it is null when there are no keys.
-bool Function(Offset globalPosition)? vkHitTestVirtualKey;
+bool Function(Offset localPosition)? vkHitTestVirtualKey;
