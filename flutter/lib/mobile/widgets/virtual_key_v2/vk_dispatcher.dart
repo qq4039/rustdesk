@@ -9,6 +9,7 @@
 
 import 'dart:async';
 
+import '../../../common/widgets/vk_uu_presets.dart';
 import '../../../models/input_model.dart';
 
 /// A resolved action for a UU label.
@@ -141,8 +142,11 @@ VKAction? resolveLabel(String label) {
     'SLASH': 'VK_SLASH',
     'SEMICOLON': 'VK_SEMICOLON',
     'QUOTE': 'VK_QUOTE',
+    'APOSTROPHE': 'VK_QUOTE',
     'LBRACKET': 'VK_LBRACKET',
+    'LEFT_BRACKET': 'VK_LBRACKET',
     'RBRACKET': 'VK_RBRACKET',
+    'RIGHT_BRACKET': 'VK_RBRACKET',
     'BACKSLASH': 'VK_BACKSLASH',
   };
   if (punct.containsKey(l)) return VKKeyAction(punct[l]!);
@@ -156,8 +160,12 @@ VKAction? resolveLabel(String label) {
     'UP': 'VK_UP',
     'DOWN': 'VK_DOWN',
     'LEFT': 'VK_LEFT',
+    'RIGHT': 'VK_RIGHT',
   };
   if (arrows.containsKey(l)) return VKKeyAction(arrows[l]!);
+
+  // Remaining labels of the NetEase UU vocabulary.
+  if (uuExtraLabels.containsKey(l)) return VKKeyAction(uuExtraLabels[l]!);
 
   return null;
 }
@@ -192,13 +200,11 @@ class VKDispatcher {
 
   /// Fire each key in a comma-separated list in order.
   ///
-  /// The gap between two steps matches NetEase UU: its macro runner advances
-  /// the progress bar in 500ms slices (`rsub-int v11, v12, 500` in
-  /// `Lwd/j.invokeSuspend`) and accounts 85ms per `click` step, so keys are
-  /// spaced widely enough for the controlled side to register them as
-  /// separate presses. A too small gap makes the peer swallow the events.
+  /// The gap between two steps is short (60ms) so that the whole macro
+  /// feels like one continuous keystroke burst, as the user asked for:
+  /// "9" x5, then Enter, then Space, typed quickly.
   Future<void> _runMacro(String spec) async {
-    const stepGap = Duration(milliseconds: 500);
+    const stepGap = Duration(milliseconds: 60);
     for (final part in spec.split(',')) {
       final label = part.trim();
       if (label.isEmpty) continue;
@@ -207,17 +213,28 @@ class VKDispatcher {
     }
   }
 
-  /// Hold the modifier(s), tap the final key, then release in reverse order.
+  /// Hold the modifier(s), press the final key, then release in reverse order.
   ///
-  /// RustDesk's legacy keyboard mode cannot keep a modifier "held" by sending
-  /// a key-down for it: the peer only treats an event as a press when
-  /// `key_event.press` is set (`is_press = me.press` in
-  /// `src/server/connection.rs`), and a modifier is excluded from that path
-  /// entirely. Modifiers therefore have to travel in the `modifiers` field,
-  /// which RustDesk fills from the modifier flags on [InputModel].
+  /// The modifier is sent as a *real* key-down event, then the main key is
+  /// pressed, then the modifier is released. This is what the user asked
+  /// for: "按下lalt,90ms,按键d,90ms,抬起lalt".
   ///
-  /// So we raise the modifier flags around the main key instead of sending
-  /// separate down/up events for the modifier.
+  /// Why not just set `inputModel.alt = true` around the main key?
+  /// Because RustDesk's legacy keyboard mode drops that combination:
+  ///   * `inputKey()` reads the `alt` flag and forwards it to the Rust
+  ///     side, which turns it into `key_event.modifiers`.
+  ///   * But the peer only merges `key_event.modifiers` into the pressed
+  ///     state when the event *itself* is a modifier
+  ///     (`sync_modifiers` -> `press_modifiers`), and it releases any
+  ///     modifier that is not listed in the event
+  ///     (`release_unpressed_modifiers` -> `fix_modifiers`).
+  ///   * A plain `D` event carrying `modifiers=[Alt]` therefore ends up
+  ///     releasing Alt again right before the key is processed, so the
+  ///     peer never sees "Alt held while D is pressed".
+  ///
+  /// Sending an explicit Alt key-down, then D, then Alt key-up keeps the
+  /// modifier genuinely held down on the peer for the whole duration of
+  /// the main key, which is the behaviour we need.
   Future<void> _runCombo(String spec) async {
     final parts = spec
         .split(',')
@@ -227,11 +244,40 @@ class VKDispatcher {
     if (parts.isEmpty) return;
     final modifiers = parts.sublist(0, parts.length - 1);
     final mainKey = parts.last;
+
+    // Delay between modifier-down, main key and modifier-up.
+    const hold = Duration(milliseconds: 90);
+
+    // 1) press the modifier(s) down for real.
+    for (final label in modifiers) {
+      final action = resolveLabel(label);
+      if (action is VKKeyAction) {
+        inputModel.inputKey(action.keyName, down: true, press: false);
+      }
+    }
+
+    // 2) give the peer time to register the modifier as pressed.
+    await Future<void>.delayed(hold);
+
+    // 3) press the main key. The modifier flags are raised as well so
+    //    that peers which *do* honour `key_event.modifiers` see the
+    //    combination too.
     final restore = _raiseModifiers(modifiers);
     try {
       await tap(mainKey);
     } finally {
       restore();
+    }
+
+    // 4) let the main key be processed before releasing the modifier.
+    await Future<void>.delayed(hold);
+
+    // 5) release the modifier(s).
+    for (final label in modifiers) {
+      final action = resolveLabel(label);
+      if (action is VKKeyAction) {
+        inputModel.inputKey(action.keyName, down: false, press: false);
+      }
     }
   }
 
