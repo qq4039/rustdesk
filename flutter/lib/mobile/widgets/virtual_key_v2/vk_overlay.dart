@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import '../../../common.dart';
 import '../../../common/widgets/vk_modifier.dart';
+import '../../../common/widgets/vk_plan_io.dart';
 import '../../../models/input_model.dart';
 import 'vk_default_plan.dart';
 import 'vk_dispatcher.dart';
@@ -67,10 +68,19 @@ class VKOverlay extends StatefulWidget {
   final VKOverlayController controller;
   final InputModel inputModel;
 
+  /// Moves the remote mouse to the given position before a synthetic right
+  /// click is sent.
+  ///
+  /// The position is relative to the canvas (the same space the gesture
+  /// region's tap handler uses). When this is not set, the right click is
+  /// sent at the current mouse position.
+  final Future<bool> Function(Offset localPosition)? moveMouseTo;
+
   const VKOverlay({
     super.key,
     required this.controller,
     required this.inputModel,
+    this.moveMouseTo,
   });
 
   @override
@@ -87,6 +97,11 @@ class _VKOverlayState extends State<VKOverlay> {
   /// the mouse-icon key.
   final Map<int, Offset> _pointerDownPositions = {};
 
+  /// Local position (relative to the canvas) where each active pointer went
+  /// down. Needed to move the mouse to the tap position before a right
+  /// click.
+  final Map<int, Offset> _pointerDownLocalPositions = {};
+
   VKOverlayController get ctrl => widget.controller;
 
   @override
@@ -99,6 +114,7 @@ class _VKOverlayState extends State<VKOverlay> {
   void dispose() {
     _releaseAll();
     ctrl.editing = false;
+    vkHitTestVirtualKey = null;
     super.dispose();
   }
 
@@ -152,11 +168,17 @@ class _VKOverlayState extends State<VKOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    if (!ctrl.enabled) return const Offstage();
+    if (!ctrl.enabled) {
+      vkHitTestVirtualKey = null;
+      return const Offstage();
+    }
     return LayoutBuilder(builder: (context, constraints) {
       final canvas = Size(constraints.maxWidth, constraints.maxHeight);
       final children = <Widget>[];
 
+      // Publish the key hit areas so that the canvas' single finger gesture
+      // handling can ignore pointers that start on a virtual key.
+      final keyAreas = <(Offset, double)>[];
       for (final key in ctrl.plan.virtualKeys) {
         if (!key.icon.visibility) continue;
         // The joystick (d-pad) is not part of the fixed layout any more.
@@ -164,6 +186,7 @@ class _VKOverlayState extends State<VKOverlay> {
         final cx = canvas.width * key.icon.position.relX / 100;
         final cy = canvas.height * key.icon.position.relY / 100;
         final radius = key.icon.radius;
+        keyAreas.add((Offset(cx, cy), radius));
         children.add(Positioned(
           left: cx - radius,
           top: cy - radius,
@@ -172,6 +195,17 @@ class _VKOverlayState extends State<VKOverlay> {
           child: _buildKey(key, radius, canvas),
         ));
       }
+
+      // The overlay is placed inside the canvas widget, so its local
+      // coordinates match the canvas' ones.
+      vkHitTestVirtualKey = (Offset position) {
+        for (final area in keyAreas) {
+          if ((position - area.$1).distance <= area.$2) {
+            return true;
+          }
+        }
+        return false;
+      };
 
       if (ctrl.editing) {
         children.add(Positioned(
@@ -199,23 +233,33 @@ class _VKOverlayState extends State<VKOverlay> {
 
   void _onPointerDown(PointerDownEvent e) {
     _pointerDownPositions[e.pointer] = e.position;
+    _pointerDownLocalPositions[e.pointer] = e.localPosition;
   }
 
   void _onPointerCancel(PointerCancelEvent e) {
     _pointerDownPositions.remove(e.pointer);
+    _pointerDownLocalPositions.remove(e.pointer);
   }
 
   /// A pointer that goes up while the mouse-icon key is held, and that did not
   /// start on the icon itself, is a right click on the remote canvas.
-  void _onPointerUp(PointerUpEvent e) {
+  Future<void> _onPointerUp(PointerUpEvent e) async {
     final start = _pointerDownPositions.remove(e.pointer);
+    final localStart = _pointerDownLocalPositions.remove(e.pointer);
     if (!vkRightClickModifierHeld) return;
     // The finger that holds the mouse icon must not trigger the click.
     if (e.pointer == vkRightClickModifierPointer) return;
     // Only a tap (no significant movement) counts as a click.
     if (start != null && (e.position - start).distance > kRightClickSlop) return;
     vkConsumeRightClick();
-    _dispatcher.tap('MOUSE_SECONDARY');
+    // Move the remote mouse to the tapped position first, so the right
+    // click lands where the user tapped instead of wherever the mouse
+    // happened to be.
+    final moveMouseTo = widget.moveMouseTo;
+    if (moveMouseTo != null && localStart != null) {
+      await moveMouseTo(localStart);
+    }
+    await _dispatcher.tap('MOUSE_SECONDARY');
   }
 
   Widget _buildKey(VirtualKey key, double radius, Size canvas) {
@@ -340,23 +384,9 @@ class _VKOverlayState extends State<VKOverlay> {
           const Text('VK',
               style: TextStyle(color: Colors.white, fontSize: 12)),
           const Spacer(),
-          _barButton('导出', () async {
-            await ctrl.store.exportPlanText(ctrl.plan.toPlanFile());
-            showToast('VK plan exported');
-          }),
-          _barButton('导入', () async {
-            final text = await ctrl.store.importPlanText();
-            if (text == null) {
-              showToast('No plan to import');
-              return;
-            }
-            try {
-              await ctrl.replacePlan(VKPlan.fromPlanFile(text));
-              showToast('VK plan imported');
-            } catch (_) {
-              showToast('Invalid VK plan');
-            }
-          }),
+          _barButton('预设', () => _pickPreset(context)),
+          _barButton('导出', () => _exportPlan()),
+          _barButton('导入', () => _importPlan()),
           _barButton('默认', () async {
             await ctrl.replacePlan(buildDefaultVKPlan());
             showToast('VK plan reset');
@@ -368,6 +398,51 @@ class _VKOverlayState extends State<VKOverlay> {
         ],
       ),
     );
+  }
+
+  /// Let the user pick one of the built-in plans.
+  Future<void> _pickPreset(BuildContext context) async {
+    final preset = await showDialog<VKPreset>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('选择预设'),
+        children: [
+          for (final p in vkPresets)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, p.preset),
+              child: Text(p.name),
+            ),
+        ],
+      ),
+    );
+    if (preset == null) return;
+    await ctrl.replacePlan(buildPresetPlan(preset));
+    showToast('Preset applied');
+  }
+
+  /// Write the current plan to a file the user picks.
+  Future<void> _exportPlan() async {
+    final path = await exportPlanText(ctrl.plan.toPlanFile());
+    if (path == null) {
+      showToast('Export cancelled');
+      return;
+    }
+    showToast('Exported to $path');
+  }
+
+  /// Read a plan from a file the user picks.
+  Future<void> _importPlan() async {
+    final text = await importPlanText();
+    if (text == null) {
+      showToast('Import cancelled');
+      return;
+    }
+    try {
+      await ctrl.replacePlan(VKPlan.fromPlanFile(text));
+      showToast('VK plan imported');
+    } catch (_) {
+      showToast('Invalid VK plan');
+    }
   }
 
   Widget _barButton(String label, VoidCallback onPressed) {
