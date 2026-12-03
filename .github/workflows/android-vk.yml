@@ -246,11 +246,18 @@ jobs:
 
       - name: Upload APK to server
         shell: bash
+        # The upload endpoint and token are repository secrets: never hardcode
+        # them here (this workflow file is public to anyone with repo access).
+        env:
+          UPLOAD_URL: ${{ secrets.UPLOAD_URL }}
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
         run: |
+          : "${UPLOAD_URL:?UPLOAD_URL secret is not set}"
+          : "${UPLOAD_TOKEN:?UPLOAD_TOKEN secret is not set}"
           curl -f -X POST \
-            -H "X-Upload-Token: QPlADg5infWa5tTcTwguSG" \
+            -H "X-Upload-Token: ${UPLOAD_TOKEN}" \
             -F "file=@./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk" \
-            "https://api.79023262.xyz:11333/api/upload"
+            "${UPLOAD_URL}"
 
       - name: Upload APK as workflow artifact (backup)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
