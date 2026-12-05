@@ -245,6 +245,7 @@ jobs:
           ls -lh ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk
 
       - name: Upload APK to server
+        id: upload
         shell: bash
         # The upload endpoint and token are repository secrets: never hardcode
         # them here (this workflow file is public to anyone with repo access).
@@ -254,10 +255,48 @@ jobs:
         run: |
           : "${UPLOAD_URL:?UPLOAD_URL secret is not set}"
           : "${UPLOAD_TOKEN:?UPLOAD_TOKEN secret is not set}"
-          curl -f -X POST \
+          APK="./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk"
+          if curl -fsS -X POST \
             -H "X-Upload-Token: ${UPLOAD_TOKEN}" \
-            -F "file=@./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk" \
-            "${UPLOAD_URL}"
+            -F "file=@${APK}" \
+            "${UPLOAD_URL}"; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+            echo "sha256=$(sha256sum "${APK}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+            echo "sha256=-" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      # Report the upload result to the user via the sendText API. `always()`
+      # guarantees a notification even when the upload step failed.
+      - name: Notify upload result
+        if: always()
+        shell: bash
+        env:
+          SENDTEXT_URL: ${{ secrets.SENDTEXT_URL }}
+          SENDTEXT_TO: ${{ secrets.SENDTEXT_TO }}
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
+          UPLOAD_RESULT: ${{ steps.upload.outputs.result }}
+          APK_SHA256: ${{ steps.upload.outputs.sha256 }}
+        run: |
+          : "${SENDTEXT_URL:?SENDTEXT_URL secret is not set}"
+          : "${SENDTEXT_TO:?SENDTEXT_TO secret is not set}"
+          result="${UPLOAD_RESULT:-skipped}"
+          case "$result" in
+            success) msg="✅ VK2 APK 上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v2.apk | SHA256 ${APK_SHA256:--} | run ${{ github.run_id }}" ;;
+            failure) msg="❌ VK2 APK 上传失败 | run ${{ github.run_id }} | 请检查 Actions 日志" ;;
+            *)       msg="⚠️ VK2 APK 上传未执行（构建可能失败）| run ${{ github.run_id }}" ;;
+          esac
+          # The endpoint and recipient are secrets; token is the same one used
+          # for the upload. One notification per build stays well under the
+          # endpoint's 2-per-minute rate limit.
+          printf '{"token":"%s","msg":"%s","to":"%s"}' \
+            "$UPLOAD_TOKEN" "$msg" "$SENDTEXT_TO" > /tmp/sendtext.json
+          curl -fsS -X POST "$SENDTEXT_URL" \
+            -H "Content-Type: application/json" \
+            --data-binary @/tmp/sendtext.json \
+            || echo "sendText notification failed (non-fatal)"
 
       - name: Upload APK as workflow artifact (backup)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
