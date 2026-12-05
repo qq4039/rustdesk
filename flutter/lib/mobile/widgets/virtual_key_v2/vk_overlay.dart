@@ -92,6 +92,15 @@ class _VKOverlayState extends State<VKOverlay> {
   final _KeyPointerState _drag = _KeyPointerState();
   final _KeyPointerState _scroll = _KeyPointerState();
 
+  // The finger currently holding the Ctrl key, and the pending down/restore
+  // pair. Using raw pointer events here (instead of GestureDetector) keeps the
+  // hold out of the gesture arena, so a long hold never turns into edit mode
+  // and never cancels the key-up. The restore callback is stored before the
+  // first await so a quick tap can never release before the down went out.
+  int? _ctrlHoldPointer;
+  Future<void>? _ctrlHoldPress;
+  void Function()? _ctrlRestore;
+
   /// Global position where each active pointer went down. Used to tell a
   /// second finger that tapped the canvas apart from the finger that holds
   /// the mouse-icon key.
@@ -126,6 +135,36 @@ class _VKOverlayState extends State<VKOverlay> {
     }
     if (vkRightClickModifierHeld) {
       vkResetRightClickModifier();
+    }
+    if (_ctrlHoldPointer != null) {
+      _releaseCtrlHold();
+    }
+  }
+
+  // ---- ctrl hold ----------------------------------------------------------
+
+  void _beginCtrlHold(int pointer) {
+    if (_ctrlHoldPointer != null) return; // already held by another finger
+    _ctrlHoldPointer = pointer;
+    final press = _dispatcher.ctrlDown();
+    // Store the future before awaiting: a release that lands in the meantime
+    // must still wait for the "down" before sending the "up".
+    _ctrlHoldPress = press.then((restore) => _ctrlRestore = restore);
+  }
+
+  Future<void> _releaseCtrlHold() async {
+    final pointer = _ctrlHoldPointer;
+    if (pointer == null) return;
+    _ctrlHoldPointer = null;
+    final press = _ctrlHoldPress;
+    _ctrlHoldPress = null;
+    if (press != null) {
+      await press;
+    }
+    final restore = _ctrlRestore;
+    _ctrlRestore = null;
+    if (restore != null) {
+      await _dispatcher.ctrlUp(restore);
     }
   }
 
@@ -265,6 +304,7 @@ class _VKOverlayState extends State<VKOverlay> {
   Widget _buildKey(VirtualKey key, double radius, Size canvas) {
     final isWheel = key.type == VKType.directionalMouseScroll;
     final isModifier = key.label == 'RMB_MODIFIER';
+    final isCtrlHold = key.label == 'CTRL_LEFT';
     final color = ctrl.editing
         ? Colors.orange.withOpacity(0.35)
         : Colors.black.withOpacity(isWheel ? 0.12 : 0.28);
@@ -321,6 +361,20 @@ class _VKOverlayState extends State<VKOverlay> {
         onPointerDown: (e) => vkHoldRightClickModifier(e.pointer),
         onPointerUp: (e) => vkReleaseRightClickModifier(e.pointer),
         onPointerCancel: (e) => vkReleaseRightClickModifier(e.pointer),
+        child: visual,
+      );
+    }
+
+    // Ctrl: hold the finger on the key to keep VK_CONTROL logically down.
+    // Raw pointer events avoid the gesture arena so a long hold never
+    // triggers edit mode. In edit mode the key falls through to the normal
+    // GestureDetector below so it can still be dragged.
+    if (isCtrlHold && !ctrl.editing) {
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (e) => _beginCtrlHold(e.pointer),
+        onPointerUp: (e) => _releaseCtrlHold(),
+        onPointerCancel: (e) => _releaseCtrlHold(),
         child: visual,
       );
     }
