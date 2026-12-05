@@ -335,6 +335,28 @@ class VKDispatcher {
     }
   }
 
+  /// Hold the Ctrl modifier down. Besides sending the VK_CONTROL key-down,
+  /// the `ctrl` modifier flag is raised so that keys tapped while it is held
+  /// are delivered to the peer as Ctrl+key combinations.
+  ///
+  /// Returns a callback that restores the previous modifier state; callers
+  /// must invoke it after sending the matching key-up. Down/up are serialised
+  /// by the caller so the peer never sees an "up" before the "down".
+  Future<void Function()> ctrlDown() async {
+    final oldCtrl = inputModel.ctrl;
+    inputModel.ctrl = true;
+    await down('CTRL_LEFT');
+    return () {
+      inputModel.ctrl = oldCtrl;
+    };
+  }
+
+  /// Release the Ctrl modifier and restore the state captured by [ctrlDown].
+  Future<void> ctrlUp(void Function() restore) async {
+    await up('CTRL_LEFT');
+    restore();
+  }
+
   /// Move the remote mouse relatively (mouse-button drag). [dx]/[dy] are in
   /// logical pixels; a sens multiplier lets the plan tune speed.
   Future<void> move(double dx, double dy, {double sens = 1.0}) {
