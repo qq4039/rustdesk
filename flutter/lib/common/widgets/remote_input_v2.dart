@@ -22,9 +22,9 @@ import './vk_modifier.dart';
 ///   * slide right away               -> drag the screen (pan the canvas)
 ///   * press, then slide              -> hold the left mouse button and drag
 ///   * press, wait, then slide        -> move the mouse cursor
-///   * long press (finger still)      -> hold the right mouse button; from
+///   * long press (finger still)      -> hold the left mouse button; from
 ///                                        then on the finger only moves the
-///                                        cursor, the right button stays down
+///                                        cursor, the left button stays down
 ///   * tap (no slide at all)          -> left mouse click
 ///
 /// Declared at the top level because Dart does not allow enums inside a
@@ -35,9 +35,9 @@ enum OneFingerGesture {
   dragWithButton,
   moveMouse,
   // The finger was held still long enough for the long press threshold: the
-  // right mouse button is held down and the finger only moves the cursor
+  // left mouse button is held down and the finger only moves the cursor
   // from now on.
-  rightButtonHold,
+  leftButtonHold,
 }
 
 class RawKeyFocusScope extends StatelessWidget {
@@ -136,7 +136,7 @@ class _RawTouchGestureDetectorRegionState
   //   * slide right away               -> drag the screen (pan the canvas)
   //   * press, then slide              -> hold the left mouse button and drag
   //   * press, wait, then slide        -> move the mouse cursor
-  //   * long press (finger still)      -> hold the right mouse button and
+  //   * long press (finger still)      -> hold the left mouse button and
   //                                        follow the finger with the cursor
   //   * tap (no slide at all)          -> left mouse click
   //
@@ -147,19 +147,19 @@ class _RawTouchGestureDetectorRegionState
   //               detector `LWa/b`). A slide that starts after that window is
   //               no longer a click, it moves the mouse instead.
   //
-  // The long press (right mouse button) is driven by the ladder's own timer
+  // The long press (left mouse button) is driven by the ladder's own timer
   // (`kLongPressMs`), not by Flutter's long press recogniser: the recogniser
   // fires after 500ms, which is too early for the "press, wait, slide" level
   // (move the mouse) to be reachable. The raw pointer events keep working
   // regardless of the gesture arena, so the finger can still move the cursor
-  // while the right button is held.
+  // while the left button is held.
   //
   // The enum itself lives at the top level of the file: Dart does not allow
   // an enum to be declared inside a class.
   static const int kPressDelayMs = 100; // Flutter kPressTimeout
   static const int kClickTimeMs = 300; // UU's click time window
   // How long the finger has to rest before it counts as a long press
-  // (=> hold the right mouse button). It is longer than kClickTimeMs, so
+  // (=> hold the left mouse button). It is longer than kClickTimeMs, so
   // "press, wait, slide" (move the mouse) works for waits between 300ms and
   // kLongPressMs.
   static const int kLongPressMs = 800;
@@ -190,18 +190,18 @@ class _RawTouchGestureDetectorRegionState
   // the tap recogniser was rejected and no click will be sent by the arena.
   // The click has to be sent by the ladder instead.
   bool _oneFingerArenaLongPress = false;
-  // The right mouse button is currently held down by the long press level.
-  // It stays down while the finger moves (a right button drag) and is
+  // The left mouse button is currently held down by the long press level.
+  // It stays down while the finger moves (a left button drag) and is
   // released when the finger is lifted.
-  bool _oneFingerRightDown = false;
-  // The pending "press the right button" operation. The release has to wait
+  bool _oneFingerLeftHoldDown = false;
+  // The pending "press the left button" operation. The release has to wait
   // for it, otherwise the peer could receive the "up" before the "down".
-  Future<void>? _oneFingerRightPress;
+  Future<void>? _oneFingerLeftHoldPress;
   // Fires when the finger has been resting for the long press duration.
   // The arena long press recogniser fires after 500ms, which is too early:
   // the "press, wait, slide" level (move the mouse) needs a longer delay
   // than that to be distinguishable from a long press. This timer therefore
-  // decides when the right mouse button is pressed.
+  // decides when the left mouse button is pressed.
   Timer? _oneFingerLongPressTimer;
   // The gesture the current one finger interaction resolved to.
   OneFingerGesture _oneFingerGesture = OneFingerGesture.none;
@@ -276,8 +276,8 @@ class _RawTouchGestureDetectorRegionState
         if (e.pointer != _oneFingerPointer) {
           return;
         }
-        if (_oneFingerGesture == OneFingerGesture.rightButtonHold) {
-          // The long press already won: the right mouse button is held down
+        if (_oneFingerGesture == OneFingerGesture.leftButtonHold) {
+          // The long press already won: the left mouse button is held down
           // and the finger only moves the cursor from now on. The level must
           // not be resolved again.
           _oneFingerSlideMs ??= e.timeStamp.inMilliseconds;
@@ -354,8 +354,8 @@ class _RawTouchGestureDetectorRegionState
         await inputModel.sendMouse('down', MouseButtons.left);
         _oneFingerMouseDown = true;
         break;
-      case OneFingerGesture.rightButtonHold:
-        // The right button is already held down (the long press started it).
+      case OneFingerGesture.leftButtonHold:
+        // The left button is already held down (the long press started it).
         break;
       case OneFingerGesture.moveMouse:
       case OneFingerGesture.none:
@@ -375,7 +375,7 @@ class _RawTouchGestureDetectorRegionState
         break;
       case OneFingerGesture.dragWithButton:
       case OneFingerGesture.moveMouse:
-      case OneFingerGesture.rightButtonHold:
+      case OneFingerGesture.leftButtonHold:
         if (handleTouch) {
           // Touch mode: the remote cursor follows the finger.
           await ffi.cursorModel.move(e.localPosition.dx, e.localPosition.dy);
@@ -395,8 +395,8 @@ class _RawTouchGestureDetectorRegionState
       _oneFingerMouseDown = false;
       await inputModel.sendMouse('up', MouseButtons.left);
     }
-    // The long press level holds the right mouse button down: release it.
-    await _releaseRightButton();
+    // The long press level holds the left mouse button down: release it.
+    await _releaseLeftButton();
     // A press that was held long enough for the arena long press recogniser to
     // win never reaches the tap callback, so the click is sent here. This is
     // the case for a press between 500ms (arena long press) and 800ms (the
@@ -430,8 +430,8 @@ class _RawTouchGestureDetectorRegionState
       _oneFingerMouseDown = false;
       await inputModel.sendMouse('up', MouseButtons.left);
     }
-    // The long press level holds the right mouse button down: release it.
-    await _releaseRightButton();
+    // The long press level holds the left mouse button down: release it.
+    await _releaseLeftButton();
     // A multi finger gesture must never end up as a click.
     _oneFingerSuppressTap = true;
     _resetOneFingerGesture();
@@ -445,11 +445,11 @@ class _RawTouchGestureDetectorRegionState
     _oneFingerGesture = OneFingerGesture.none;
     _oneFingerLongPressTimer?.cancel();
     _oneFingerLongPressTimer = null;
-    _oneFingerRightPress = null;
+    _oneFingerLeftHoldPress = null;
   }
 
   // Arms the long press fallback timer. When it fires and the finger has not
-  // moved at all, the right mouse button is pressed and held down.
+  // moved at all, the left mouse button is pressed and held down.
   //
   // Flutter's long press recogniser does the same thing, but it can lose the
   // gesture arena (another recogniser may win it), in which case no long
@@ -471,56 +471,56 @@ class _RawTouchGestureDetectorRegionState
         _oneFingerSlideMs != null) {
       return;
     }
-    _beginRightButtonHold();
+    _beginLeftButtonHold();
   }
 
-  // Press and hold the right mouse button. The finger may keep moving
-  // afterwards: it then drags with the right button held (the cursor follows
+  // Press and hold the left mouse button. The finger may keep moving
+  // afterwards: it then drags with the left button held (the cursor follows
   // the finger), and the button is released when the finger is lifted.
-  Future<void> _beginRightButtonHold() async {
-    if (_oneFingerRightDown) {
+  Future<void> _beginLeftButtonHold() async {
+    if (_oneFingerLeftHoldDown) {
       return;
     }
     final downPos = _oneFingerDownPos;
     if (downPos == null) {
       return;
     }
-    // The long press is a level of its own: the right button is held down
+    // The long press is a level of its own: the left button is held down
     // and the finger only moves the cursor from now on.
-    _oneFingerGesture = OneFingerGesture.rightButtonHold;
+    _oneFingerGesture = OneFingerGesture.leftButtonHold;
     // A long press must never end up as a left click.
     _oneFingerSuppressTap = true;
-    _oneFingerRightDown = true;
+    _oneFingerLeftHoldDown = true;
     // The press future is stored before the first await, so that a release
     // that happens in the meantime still waits for the "down".
-    _oneFingerRightPress = _pressRightButton(downPos);
-    await _oneFingerRightPress;
+    _oneFingerLeftHoldPress = _pressLeftButton(downPos);
+    await _oneFingerLeftHoldPress;
   }
 
-  // Moves the remote cursor to the pressed position and presses the right
+  // Moves the remote cursor to the pressed position and presses the left
   // mouse button down.
-  Future<void> _pressRightButton(Offset downPos) async {
+  Future<void> _pressLeftButton(Offset downPos) async {
     // Put the remote cursor where the finger went down first, so the drag
     // starts from the pressed position.
     if (handleTouch) {
       await ffi.cursorModel.move(downPos.dx, downPos.dy);
     }
-    await inputModel.sendMouse('down', MouseButtons.right);
+    await inputModel.sendMouse('down', MouseButtons.left);
   }
 
-  // Release the right mouse button (if it is held down).
-  Future<void> _releaseRightButton() async {
-    if (!_oneFingerRightDown) {
+  // Release the left mouse button (if it is held down).
+  Future<void> _releaseLeftButton() async {
+    if (!_oneFingerLeftHoldDown) {
       return;
     }
-    _oneFingerRightDown = false;
-    final press = _oneFingerRightPress;
-    _oneFingerRightPress = null;
+    _oneFingerLeftHoldDown = false;
+    final press = _oneFingerLeftHoldPress;
+    _oneFingerLeftHoldPress = null;
     if (press != null) {
       // Make sure the "down" reached the peer before the "up".
       await press;
     }
-    await inputModel.sendMouse('up', MouseButtons.right);
+    await inputModel.sendMouse('up', MouseButtons.left);
   }
 
   bool isNotTouchBasedDevice() {
@@ -668,14 +668,14 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    // v2, mobile: a long press holds the RIGHT mouse button down. The finger
-    // may keep moving afterwards: it then drags with the right button held
+    // v2, mobile: a long press holds the LEFT mouse button down. The finger
+    // may keep moving afterwards: it then drags with the left button held
     // (the cursor follows the finger), and the button is released when the
     // finger is lifted.
     //
-    // The right button is NOT started here: Flutter's long press recogniser
+    // The left button is NOT started here: Flutter's long press recogniser
     // fires after 500 ms, which is too early for the "press, wait, slide"
-    // level (move the mouse) to be reachable. The right button is started by
+    // level (move the mouse) to be reachable. The left button is started by
     // the ladder's own timer instead (see `_armLongPressTimer`), which runs
     // after `kLongPressMs`.
     //
