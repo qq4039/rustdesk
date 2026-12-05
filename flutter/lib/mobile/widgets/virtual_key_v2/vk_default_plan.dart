@@ -28,6 +28,15 @@ VKPlan buildDefaultVKPlan() {
       _single('F4', 'F4', 3.4, 42.6),
       _single('F2', 'F2', 3.4, 58.2),
       _single('F5', 'F5', 3.4, 75.3),
+      // Ctrl: hold it down, then tap/press other keys to form chords. The
+      // key stays logically pressed while the finger is on it (see the
+      // isCtrlHold branch in vk_overlay.dart) and is released on lift.
+      VirtualKey(
+        label: 'CTRL_LEFT',
+        displayName: 'Ctrl',
+        type: VKType.singleKey,
+        icon: VKIcon(position: VKPosition(relX: 3.5, relY: 90.5), radius: 20),
+      ),
 
       // ---- left bottom ----
       _single('G', 'G', 10.8, 92.8),
