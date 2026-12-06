@@ -8,11 +8,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../../../common.dart';
+// common.dart declares its own `class Dialog<T>`, which clashes with
+// material's `Dialog`. This file only uses material's dialogs, so hide the
+// custom one to keep the names unambiguous.
+import '../../../common.dart' hide Dialog;
 import '../../../common/widgets/vk_modifier.dart';
 import '../../../common/widgets/vk_plan_io.dart';
 import '../../../models/input_model.dart';
-import 'vk_catalog.dart';
 import 'vk_default_plan.dart';
 import 'vk_dispatcher.dart';
 import 'vk_model.dart';
@@ -369,6 +371,10 @@ class _VKOverlayState extends State<VKOverlay> {
   bool _adjustExpanded = true;
   bool _view3DControl = false;
 
+  /// Index of the key currently being dragged in edit mode. Captured on
+  /// pan start because the plan entry gets replaced while dragging.
+  int? _dragIndex;
+
   /// Long-pressing a key enters the floating edit mode (step 2). Leaving it
   /// again is done with 取消 / 保存 in the floating toolbar.
   void _toggleEdit() {
@@ -526,6 +532,9 @@ class _VKOverlayState extends State<VKOverlay> {
       ),
     );
     if (added == null || added.isEmpty) return;
+    // Make sure the floating toolbar / adjustment panel (step 2) is up, so
+    // the user can immediately adjust the key that was just picked.
+    if (!ctrl.editing) ctrl.beginEdit();
     // Select the key that was added last so the floating adjustment panel
     // opens on it (step 2). Search from the end so a duplicated label still
     // points at the key that was just added.
@@ -557,18 +566,24 @@ class _VKOverlayState extends State<VKOverlay> {
 
   void _onDragUpdate(VirtualKey key, DragUpdateDetails d, Size canvas) {
     if (!ctrl.editing) return;
-    final idx = ctrl.plan.virtualKeys.indexOf(key);
+    // Prefer the index captured on pan start; fall back to a lookup for the
+    // case where the drag was started without a pan-start event.
+    var idx = _dragIndex;
+    if (idx == null || idx < 0 || idx >= ctrl.plan.virtualKeys.length) {
+      idx = ctrl.plan.virtualKeys.indexOf(key);
+    }
     if (idx < 0) return;
-    final newX = (key.icon.position.relX + d.delta.dx / canvas.width * 100)
+    final current = ctrl.plan.virtualKeys[idx];
+    final newX = (current.icon.position.relX + d.delta.dx / canvas.width * 100)
         .clamp(0.0, 100.0);
-    final newY = (key.icon.position.relY + d.delta.dy / canvas.height * 100)
+    final newY = (current.icon.position.relY + d.delta.dy / canvas.height * 100)
         .clamp(0.0, 100.0);
-    final updated = key.copyWith(
-      icon: key.icon.copyWith(
+    final updated = current.copyWith(
+      icon: current.icon.copyWith(
         position: VKPosition(
           relX: newX,
           relY: newY,
-          layout: key.icon.position.layout,
+          layout: current.icon.position.layout,
         ),
       ),
     );
@@ -868,6 +883,10 @@ class _VKOverlayState extends State<VKOverlay> {
         // Tap selects the key for the adjustment panel; dragging still moves it.
         onTap: () => ctrl.setSelectedIndex(ctrl.plan.virtualKeys.indexOf(key)),
         onLongPress: _toggleEdit,
+        // The index is captured when the drag starts: while dragging, the
+        // plan entry is replaced by a new VirtualKey instance, so looking it
+        // up again by identity would fail on the second update.
+        onPanStart: (_) => _dragIndex = ctrl.plan.virtualKeys.indexOf(key),
         onPanUpdate: (d) => _onDragUpdate(key, d, canvas),
         child: visual,
       );
