@@ -55,10 +55,15 @@ class VKIcon {
   final double radius;
   final bool visibility;
 
+  /// Slider value from the UU "不透明度" adjustment (0..100). Older plans
+  /// have no field, so they keep the previous fully-visible appearance.
+  final double opacity;
+
   const VKIcon({
     required this.position,
     required this.radius,
     this.visibility = true,
+    this.opacity = 100,
   });
 
   factory VKIcon.fromJson(Map<String, dynamic> json) {
@@ -66,6 +71,7 @@ class VKIcon {
       position: VKPosition.fromJson(json),
       radius: _toDouble(json['radius']),
       visibility: json['visibility'] as bool? ?? true,
+      opacity: _toDouble(json['opacity'], fallback: 100),
     );
   }
 
@@ -73,7 +79,22 @@ class VKIcon {
         'position': position.toJson(),
         'radius': radius,
         'visibility': visibility,
+        'opacity': opacity,
       };
+
+  VKIcon copyWith({
+    VKPosition? position,
+    double? radius,
+    bool? visibility,
+    double? opacity,
+  }) {
+    return VKIcon(
+      position: position ?? this.position,
+      radius: radius ?? this.radius,
+      visibility: visibility ?? this.visibility,
+      opacity: opacity ?? this.opacity,
+    );
+  }
 }
 
 class VKExtra {
