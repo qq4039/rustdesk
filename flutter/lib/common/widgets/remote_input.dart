@@ -111,6 +111,38 @@ class _RawTouchGestureDetectorRegionState
   // Cache global position for onTap (which lacks position info).
   Offset? _lastTapDownGlobalPosition;
 
+  // ---- virtual-key overlay suppression -----------------------------------
+  //
+  // The virtual-key overlay is drawn on top of the remote canvas, but this
+  // gesture layer is an *ancestor* of the overlay, so it also receives the
+  // pointer events of the overlay's own UI (the floating edit menu and the
+  // virtual keys). Those gestures belong to the overlay and must never
+  // reach the remote screen: clicking a slider of the menu would otherwise
+  // click the remote desktop as well.
+  //
+  // The overlay publishes a hit test for its own UI; every callback below
+  // ignores the gesture when the position is inside it.
+
+  /// Position of the last tap-down, in canvas coordinates. `onTap()` does not
+  /// carry a position, so the tap-down position is used for it.
+  Offset _lastTapDownLocalPosition = Offset.zero;
+
+  /// Position of the last long-press-down, in canvas coordinates.
+  Offset _longPressLocalPosition = Offset.zero;
+
+  /// True when the current one-finger pan started on the overlay UI.
+  bool _panOnOverlayUi = false;
+
+  /// True when the current two-finger scale started on the overlay UI.
+  bool _scaleOnOverlayUi = false;
+
+  /// True when the position is on the virtual-key overlay's own UI.
+  bool _isOnOverlayUi(Offset localPosition) {
+    final hitTest = vkHitTestOverlayUi;
+    if (hitTest == null) return false;
+    return hitTest(localPosition);
+  }
+
   FFI get ffi => widget.ffi;
   FfiModel get ffiModel => widget.ffiModel;
   InputModel get inputModel => widget.inputModel;
@@ -141,7 +173,14 @@ class _RawTouchGestureDetectorRegionState
   onTapDown(TapDownDetails d) async {
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
+    _lastTapDownLocalPosition = d.localPosition;
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The tap belongs to the virtual-key overlay (floating menu or a
+    // virtual key): it must not click the remote screen.
+    if (_isOnOverlayUi(d.localPosition)) {
+      _lastTapDownDetails = null;
       return;
     }
     if (handleTouch) {
@@ -163,9 +202,19 @@ class _RawTouchGestureDetectorRegionState
     if (inputModel.shouldIgnoreTouchTap(d.globalPosition)) {
       return;
     }
+    // The tap belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(d.localPosition) ||
+        _isOnOverlayUi(_lastTapDownLocalPosition)) {
+      return;
+    }
     // The virtual-key overlay already sent a right click for this tap
     // (mouse-icon held + tap on the canvas). Suppress the normal left click.
     if (vkTakeRightClickConsumed()) {
+      return;
+    }
+    // The virtual-key overlay already sent the click for this tap (a virtual
+    // modifier key was held). Suppress the normal left click.
+    if (vkTakeCanvasClickConsumed()) {
       return;
     }
     // Virtual-key mouse-icon modifier held: tap = right click. onTap() below
@@ -176,6 +225,17 @@ class _RawTouchGestureDetectorRegionState
             .move(d.localPosition.dx, d.localPosition.dy);
       }
       await inputModel.tap(MouseButtons.right);
+      return;
+    }
+    // A virtual modifier key (ctrl / shift / alt / meta) is held: the tap
+    // becomes a left click that carries the modifier. The mouse is moved to
+    // the tapped position first, so that the click lands where the user
+    // tapped.
+    if (vkModifierHeld) {
+      if (handleTouch) {
+        await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+      }
+      await inputModel.tap(MouseButtons.left);
       return;
     }
     if (handleTouch) {
@@ -200,14 +260,28 @@ class _RawTouchGestureDetectorRegionState
     if (lastPos != null && inputModel.shouldIgnoreTouchTap(lastPos)) {
       return;
     }
+    // The tap belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(_lastTapDownLocalPosition)) {
+      return;
+    }
     // The virtual-key overlay already sent a right click for this tap
     // (mouse-icon held + tap on the canvas). Suppress the normal left click.
     if (vkTakeRightClickConsumed()) {
       return;
     }
+    // The virtual-key overlay already sent the click for this tap (a virtual
+    // modifier key was held). Suppress the normal left click.
+    if (vkTakeCanvasClickConsumed()) {
+      return;
+    }
     // Virtual-key mouse-icon modifier held: the right click was already sent
     // by onTapUp; just suppress the normal left click here (mouse mode).
     if (vkRightClickModifierHeld) {
+      return;
+    }
+    // A virtual modifier key is held: the click was already sent by
+    // onTapUp; just suppress the normal left click here (mouse mode).
+    if (vkModifierHeld) {
       return;
     }
     if (!handleTouch) {
@@ -226,8 +300,12 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    _lastPosOfDoubleTapDown = d.localPosition;
+    // The double tap belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(d.localPosition)) {
+      return;
+    }
     if (handleTouch) {
-      _lastPosOfDoubleTapDown = d.localPosition;
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
     } else {
       _lastTapDownPositionForMouseMode = d.localPosition;
@@ -236,6 +314,10 @@ class _RawTouchGestureDetectorRegionState
 
   onDoubleTap() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The double tap belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(_lastPosOfDoubleTapDown)) {
       return;
     }
     if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
@@ -260,6 +342,11 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    _longPressLocalPosition = d.localPosition;
+    // The long press belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(d.localPosition)) {
+      return;
+    }
     if (handleTouch) {
       _lastPosOfDoubleTapDown = d.localPosition;
       _cacheLongPressPosition = d.localPosition;
@@ -281,6 +368,10 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // The long press belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(_longPressLocalPosition)) {
+      return;
+    }
     if (handleTouch) {
       await inputModel.tapUp(MouseButtons.left);
     }
@@ -289,6 +380,10 @@ class _RawTouchGestureDetectorRegionState
   // for mobiles
   onLongPress() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The long press belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(_longPressLocalPosition)) {
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
@@ -315,6 +410,10 @@ class _RawTouchGestureDetectorRegionState
     if (!ffiModel.isPeerMobile || isNotTouchBasedDevice()) {
       return;
     }
+    // The long press belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(d.localPosition)) {
+      return;
+    }
     if (handleTouch) {
       if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
         return;
@@ -337,6 +436,10 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // The tap belongs to the virtual-key overlay: ignore it.
+    if (_isOnOverlayUi(_doubleFinerTapPosition)) {
+      return;
+    }
 
     // mobile mouse mode or desktop touch screen
     final isMobileMouseMode = isMobile && !ffiModel.touchMode;
@@ -355,6 +458,8 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
+      // The drag belongs to the virtual-key overlay: ignore it.
+      if (_isOnOverlayUi(d.localPosition)) return;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -365,6 +470,8 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
+      // The drag belongs to the virtual-key overlay: ignore it.
+      if (_isOnOverlayUi(d.localPosition)) return;
       await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
     }
   }
@@ -374,6 +481,7 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     if (!handleTouch) {
+      if (_isOnOverlayUi(d.localPosition)) return;
       await inputModel.sendMouse('up', MouseButtons.left);
     }
   }
@@ -383,6 +491,12 @@ class _RawTouchGestureDetectorRegionState
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The pan belongs to the virtual-key overlay: it must not move the
+    // remote mouse.
+    _panOnOverlayUi = _isOnOverlayUi(d.localPosition);
+    if (_panOnOverlayUi) {
       return;
     }
     if (handleTouch) {
@@ -434,6 +548,10 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // The pan belongs to the virtual-key overlay: ignore it.
+    if (_panOnOverlayUi) {
+      return;
+    }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
@@ -453,6 +571,11 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // The pan belongs to the virtual-key overlay: ignore it.
+    if (_panOnOverlayUi) {
+      _panOnOverlayUi = false;
+      return;
+    }
     if (isDesktop || isWebDesktop) {
       ffi.cursorModel.clearRemoteWindowCoords();
     }
@@ -470,6 +593,7 @@ class _RawTouchGestureDetectorRegionState
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
     _touchModePanStarted = false;
+    _panOnOverlayUi = false;
   }
 
   // scale + pan event
@@ -478,6 +602,8 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // The scale belongs to the virtual-key overlay: ignore it.
+    _scaleOnOverlayUi = _isOnOverlayUi(d.localFocalPoint);
     if (isSpecialHoldDragActive) {
       // Initialize the last focal point to calculate deltas manually.
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
@@ -486,6 +612,10 @@ class _RawTouchGestureDetectorRegionState
 
   onTwoFingerScaleUpdate(ScaleUpdateDetails d) async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The scale belongs to the virtual-key overlay: ignore it.
+    if (_scaleOnOverlayUi) {
       return;
     }
 
@@ -523,6 +653,11 @@ class _RawTouchGestureDetectorRegionState
 
   onTwoFingerScaleEnd(ScaleEndDetails d) async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    // The scale belongs to the virtual-key overlay: ignore it.
+    if (_scaleOnOverlayUi) {
+      _scaleOnOverlayUi = false;
       return;
     }
     if ((isDesktop || isWebDesktop)) {
