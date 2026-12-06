@@ -121,17 +121,35 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           components: "rustfmt"
 
+      # Cache only the single native library (tens of MB), NOT the whole target/
+      # tree (~2 GB). The key covers every input that can change the library:
+      # Rust sources, Cargo manifests/lockfile, generated bridge files and the
+      # NDK build scripts. A Dart/Flutter-only change therefore reuses the lib.
+      - name: Restore Rust lib cache
+        id: cache-rustlib
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: target/aarch64-linux-android/release/liblibrustdesk.so
+          key: ${{ runner.os }}-vk2-rustlib-aarch64-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'src/**/*.rs', 'libs/**/*.rs', 'flutter/ndk_arm64.sh', 'flutter/build_android_deps.sh') }}
+
       - name: Build rustdesk lib
         id: build_lib
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          rustup target add aarch64-linux-android
-          cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
-          ./flutter/ndk_arm64.sh
+          SO=./target/aarch64-linux-android/release/liblibrustdesk.so
+          if [ "${{ steps.cache-rustlib.outputs.cache-hit }}" = "true" ] && [ -s "$SO" ]; then
+            echo "=== Rust lib restored from cache, skipping cargo ndk build ==="
+            ls -lh "$SO"
+          else
+            echo "=== Building Rust lib (cache miss) ==="
+            rustup target add aarch64-linux-android
+            cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
+            ./flutter/ndk_arm64.sh
+          fi
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
-          cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+          cp "$SO" ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
 
       - name: Configure Gradle mirrors (avoid Maven Central 429)
         shell: bash
