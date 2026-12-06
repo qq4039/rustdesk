@@ -64,11 +64,12 @@ jobs:
         run: |
           set -e
           PAGE=flutter/lib/mobile/pages/remote_page.dart
-          echo "VK variant: v3 (UU-style settings page + fixed layout + joystick + gestures)"
+          echo "VK variant: v3 (two-step key adding: full-screen picker + floating adjust menu)"
           # Point remote_page.dart at the v3 overlay/store/model and v2 input layer.
           sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v3/vk_overlay.dart#' "$PAGE"
           sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v3/vk_store.dart#' "$PAGE"
           sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v3/vk_model.dart#' "$PAGE"
+          sed -i 's#mobile/widgets/virtual_key/vk_picker_page.dart#mobile/widgets/virtual_key_v3/vk_picker_page.dart#' "$PAGE"
           sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
           grep -nE "virtual_key|remote_input" "$PAGE" | head
 
@@ -276,15 +277,26 @@ jobs:
           : "${UPLOAD_URL:?UPLOAD_URL secret is not set}"
           : "${UPLOAD_TOKEN:?UPLOAD_TOKEN secret is not set}"
           APK="./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk"
+          RESP=/tmp/upload-response.json
           if curl -fsS -X POST \
             -H "X-Upload-Token: ${UPLOAD_TOKEN}" \
             -F "file=@${APK}" \
-            "${UPLOAD_URL}"; then
+            "${UPLOAD_URL}" -o "$RESP"; then
             echo "result=success" >> "$GITHUB_OUTPUT"
             echo "sha256=$(sha256sum "${APK}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            # The server replies with JSON containing `download_url`. Extract it
+            # so the notification can include a ready-to-use download link.
+            # (jq ships on GitHub-hosted Ubuntu runners; fall back to empty.)
+            DL=$(jq -r '.download_url // empty' "$RESP" 2>/dev/null || true)
+            {
+              echo "download_url<<LINK_EOF"
+              echo "$DL"
+              echo "LINK_EOF"
+            } >> "$GITHUB_OUTPUT"
           else
             echo "result=failure" >> "$GITHUB_OUTPUT"
             echo "sha256=-" >> "$GITHUB_OUTPUT"
+            echo "download_url=" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
@@ -300,9 +312,11 @@ jobs:
           SENDTEXT_TO: ${{ secrets.SENDTEXT_TO }}
           UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
           LIB_CONCLUSION: ${{ steps.build_lib.conclusion }}
+          CACHE_HIT: ${{ steps.cache-rustlib.outputs.cache-hit }}
           APK_CONCLUSION: ${{ steps.build_apk.conclusion }}
           UPLOAD_RESULT: ${{ steps.upload.outputs.result }}
           APK_SHA256: ${{ steps.upload.outputs.sha256 }}
+          DOWNLOAD_URL: ${{ steps.upload.outputs.download_url }}
         run: |
           : "${SENDTEXT_URL:?SENDTEXT_URL secret is not set}"
           : "${SENDTEXT_TO:?SENDTEXT_TO secret is not set}"
@@ -312,7 +326,14 @@ jobs:
           apk="${APK_CONCLUSION:-skipped}"
           ul="${UPLOAD_RESULT:-skipped}"
           case "$lib" in
-            success) build="✅Rust库编译成功" ;;
+            success)
+              # Distinguish a reused cached library from a fresh compilation.
+              if [ "${CACHE_HIT:-}" = "true" ]; then
+                build="✅Rust库复用缓存"
+              else
+                build="✅Rust库新编译"
+              fi
+              ;;
             failure) build="❌Rust库编译失败" ;;
             *)       build="⚠️Rust库编译未执行" ;;
           esac
@@ -322,9 +343,12 @@ jobs:
             *)       build="$build / ⚠️APK编译未执行" ;;
           esac
 
-          # Upload stage.
+          # Upload stage. Include the server-returned download link on success.
           case "$ul" in
-            success) msg="$build / ✅上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v3.apk | SHA256 ${APK_SHA256:--}" ;;
+            success)
+              link="${DOWNLOAD_URL:--}"
+              msg="$build / ✅上传成功 | rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk | SHA256 ${APK_SHA256:--} | 下载: $link"
+              ;;
             failure) msg="$build / ❌上传失败" ;;
             *)       msg="$build / ⚠️上传未执行" ;;
           esac
