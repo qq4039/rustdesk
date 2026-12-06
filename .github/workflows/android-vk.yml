@@ -64,11 +64,12 @@ jobs:
         run: |
           set -e
           PAGE=flutter/lib/mobile/pages/remote_page.dart
-          echo "VK variant: v3 (UU-style settings page + fixed layout + joystick + gestures)"
+          echo "VK variant: v3 (two-step key adding: full-screen picker + floating adjust menu)"
           # Point remote_page.dart at the v3 overlay/store/model and v2 input layer.
           sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v3/vk_overlay.dart#' "$PAGE"
           sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v3/vk_store.dart#' "$PAGE"
           sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v3/vk_model.dart#' "$PAGE"
+          sed -i 's#mobile/widgets/virtual_key/vk_picker_page.dart#mobile/widgets/virtual_key_v3/vk_picker_page.dart#' "$PAGE"
           sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
           grep -nE "virtual_key|remote_input" "$PAGE" | head
 
