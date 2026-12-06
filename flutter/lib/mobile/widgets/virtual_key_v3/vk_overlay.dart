@@ -5,7 +5,7 @@
 // enter "edit mode" where keys can be dragged to a new position and the whole
 // plan can be exported / imported / reset.
 
-import 'package:flutter/foundation.dart';
+// `ChangeNotifier` is re-exported by material.dart.
 import 'package:flutter/material.dart';
 
 // common.dart declares its own `class Dialog<T>`, which clashes with
@@ -566,14 +566,19 @@ class _VKOverlayState extends State<VKOverlay> {
 
   void _onDragUpdate(VirtualKey key, DragUpdateDetails d, Size canvas) {
     if (!ctrl.editing) return;
+    final keys = ctrl.plan.virtualKeys;
     // Prefer the index captured on pan start; fall back to a lookup for the
     // case where the drag was started without a pan-start event.
-    var idx = _dragIndex;
-    if (idx == null || idx < 0 || idx >= ctrl.plan.virtualKeys.length) {
-      idx = ctrl.plan.virtualKeys.indexOf(key);
+    //
+    // `idx` is declared as a non-nullable `int` on purpose: a nullable
+    // variable that is reassigned here would not be promoted to `int`
+    // inside the `setState` closure below, which fails to compile.
+    var idx = _dragIndex ?? -1;
+    if (idx < 0 || idx >= keys.length) {
+      idx = keys.indexOf(key);
     }
-    if (idx < 0) return;
-    final current = ctrl.plan.virtualKeys[idx];
+    if (idx < 0 || idx >= keys.length) return;
+    final current = keys[idx];
     final newX = (current.icon.position.relX + d.delta.dx / canvas.width * 100)
         .clamp(0.0, 100.0);
     final newY = (current.icon.position.relY + d.delta.dy / canvas.height * 100)
