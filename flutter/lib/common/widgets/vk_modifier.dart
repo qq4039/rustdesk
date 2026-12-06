@@ -76,3 +76,56 @@ bool vkTakeRightClickConsumed() {
 /// The function is set while the overlay is built and cleared when the
 /// overlay is disabled or disposed, so it is null when there are no keys.
 bool Function(Offset localPosition)? vkHitTestVirtualKey;
+
+/// Hit test for the overlay's own UI (the floating edit toolbar, the
+/// per-key adjustment panel and the virtual keys themselves).
+///
+/// The panel is drawn on top of the remote canvas, but the canvas gesture
+/// layer is an *ancestor* of the overlay, so it still receives the pointer
+/// events. Without this hit test, tapping a slider or a button of the
+/// floating menu would also click the remote screen.
+///
+/// Same contract as [vkHitTestVirtualKey]: the position is in the canvas'
+/// local coordinate space (the overlay is laid out inside the canvas widget,
+/// so the two spaces are identical), and the function is null when the
+/// overlay is disabled or has no floating menu.
+bool Function(Offset localPosition)? vkHitTestOverlayUi;
+
+// ---------------------------------------------------------------------------
+// Held modifier keys
+// ---------------------------------------------------------------------------
+
+/// Labels of the virtual modifier keys (ctrl / shift / alt / meta) that are
+/// currently held down.
+///
+/// The overlay keeps a real key-down event on the peer while the key is
+/// held, so a following tap on the canvas becomes a *modified* click
+/// (ctrl+click, shift+click, ...).
+final Set<String> vkHeldModifierLabels = <String>{};
+
+/// True while at least one virtual modifier key is held down.
+bool get vkModifierHeld => vkHeldModifierLabels.isNotEmpty;
+
+// ---------------------------------------------------------------------------
+// Canvas click suppression
+// ---------------------------------------------------------------------------
+
+/// Set when the overlay already sent the click for the current tap, so the
+/// canvas tap handler knows to suppress its own (left) click.
+///
+/// This is the generic counterpart of [vkRightClickConsumed]: it is used
+/// when a virtual modifier key is held and the overlay itself moves the
+/// mouse and sends the left click.
+bool vkCanvasClickConsumed = false;
+
+/// Mark the current tap as already handled by the overlay.
+void vkConsumeCanvasClick() {
+  vkCanvasClickConsumed = true;
+}
+
+/// Read and clear the "click already sent" flag.
+bool vkTakeCanvasClickConsumed() {
+  final consumed = vkCanvasClickConsumed;
+  vkCanvasClickConsumed = false;
+  return consumed;
+}
