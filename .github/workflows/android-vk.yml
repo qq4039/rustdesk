@@ -1,10 +1,9 @@
-# Build BOTH virtual-key variants in a single workflow run:
-#   v1 -> flutter/lib/mobile/widgets/virtual_key/    + common/widgets/remote_input.dart
-#         (fixed key layout, no joystick, old gestures)
-#   v2 -> flutter/lib/mobile/widgets/virtual_key_v2/ + common/widgets/remote_input_v2.dart
-#         (fixed key layout + joystick + new touch gestures)
+# Build the v3 virtual-key variant (UU-style settings page):
+#   v3 -> flutter/lib/mobile/widgets/virtual_key_v3/ + common/widgets/remote_input_v2.dart
+#         (UU-style settings page + fixed layout + joystick + new touch gestures)
+# The v1/v2 variants are no longer built.
 # Only aarch64 Android is built; all other platforms are intentionally omitted.
-name: Build VK APK (aarch64, v1+v2)
+name: Build VK APK (aarch64, v3)
 
 on:
   workflow_dispatch:
@@ -28,11 +27,9 @@ jobs:
   build-aarch64:
     needs: [generate-bridge]
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [v1, v2]
-    name: build rustdesk android apk aarch64 (${{ matrix.variant }})
+    name: build rustdesk android apk aarch64 (v3)
+    env:
+      VK_VARIANT: v3
     steps:
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
@@ -62,21 +59,17 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Select VK variant (${{ matrix.variant }})
+      - name: Select VK variant (v3)
         shell: bash
         run: |
           set -e
           PAGE=flutter/lib/mobile/pages/remote_page.dart
-          if [ "${{ matrix.variant }}" = "v1" ]; then
-            echo "VK variant: v1 (fixed layout, no joystick)"
-          else
-            echo "VK variant: v2 (fixed layout + joystick + new gestures)"
-            # Point remote_page.dart at the v2 overlay/store/model and v2 input layer.
-            sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v2/vk_overlay.dart#' "$PAGE"
-            sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v2/vk_store.dart#' "$PAGE"
-            sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v2/vk_model.dart#' "$PAGE"
-            sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
-          fi
+          echo "VK variant: v3 (UU-style settings page + fixed layout + joystick + gestures)"
+          # Point remote_page.dart at the v3 overlay/store/model and v2 input layer.
+          sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v3/vk_overlay.dart#' "$PAGE"
+          sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v3/vk_store.dart#' "$PAGE"
+          sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v3/vk_model.dart#' "$PAGE"
+          sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
           grep -nE "virtual_key|remote_input" "$PAGE" | head
 
       - name: Install flutter
@@ -128,16 +121,35 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           components: "rustfmt"
 
+      # Cache only the single native library (tens of MB), NOT the whole target/
+      # tree (~2 GB). The key covers every input that can change the library:
+      # Rust sources, Cargo manifests/lockfile, generated bridge files and the
+      # NDK build scripts. A Dart/Flutter-only change therefore reuses the lib.
+      - name: Restore Rust lib cache
+        id: cache-rustlib
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: target/aarch64-linux-android/release/liblibrustdesk.so
+          key: ${{ runner.os }}-vk2-rustlib-aarch64-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'src/**/*.rs', 'libs/**/*.rs', 'flutter/ndk_arm64.sh', 'flutter/build_android_deps.sh') }}
+
       - name: Build rustdesk lib
+        id: build_lib
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          rustup target add aarch64-linux-android
-          cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
-          ./flutter/ndk_arm64.sh
+          SO=./target/aarch64-linux-android/release/liblibrustdesk.so
+          if [ "${{ steps.cache-rustlib.outputs.cache-hit }}" = "true" ] && [ -s "$SO" ]; then
+            echo "=== Rust lib restored from cache, skipping cargo ndk build ==="
+            ls -lh "$SO"
+          else
+            echo "=== Building Rust lib (cache miss) ==="
+            rustup target add aarch64-linux-android
+            cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
+            ./flutter/ndk_arm64.sh
+          fi
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
-          cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+          cp "$SO" ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
 
       - name: Configure Gradle mirrors (avoid Maven Central 429)
         shell: bash
@@ -218,6 +230,7 @@ jobs:
           echo "---- patched settings.gradle.kts ----"
           cat "$KTS"
       - name: Build rustdesk APK
+        id: build_apk
         shell: bash
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
@@ -248,19 +261,87 @@ jobs:
           done
           popd
           mkdir -p signed-apk
-          cp ./flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
-          ls -lh ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
+          cp ./flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk
+          ls -lh ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk
 
       - name: Upload APK to server
+        id: upload
         shell: bash
+        # The upload endpoint and token are repository secrets: never hardcode
+        # them here (this workflow file is public to anyone with repo access).
+        env:
+          UPLOAD_URL: ${{ secrets.UPLOAD_URL }}
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
         run: |
-          curl -f -X POST \
-            -H "X-Upload-Token: QPlADg5infWa5tTcTwguSG" \
-            -F "file=@./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk" \
-            "https://api.79023262.xyz:11333/api/upload"
+          : "${UPLOAD_URL:?UPLOAD_URL secret is not set}"
+          : "${UPLOAD_TOKEN:?UPLOAD_TOKEN secret is not set}"
+          APK="./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk"
+          if curl -fsS -X POST \
+            -H "X-Upload-Token: ${UPLOAD_TOKEN}" \
+            -F "file=@${APK}" \
+            "${UPLOAD_URL}"; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+            echo "sha256=$(sha256sum "${APK}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+            echo "sha256=-" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      # Report build + upload status to the user via the sendText API.
+      # `always()` guarantees a notification even when an earlier step failed.
+      # Each key step has an id, so the message shows exactly which stage
+      # succeeded or failed (Rust lib -> Flutter APK -> server upload).
+      - name: Notify build and upload result
+        if: always()
+        shell: bash
+        env:
+          SENDTEXT_URL: ${{ secrets.SENDTEXT_URL }}
+          SENDTEXT_TO: ${{ secrets.SENDTEXT_TO }}
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
+          LIB_CONCLUSION: ${{ steps.build_lib.conclusion }}
+          APK_CONCLUSION: ${{ steps.build_apk.conclusion }}
+          UPLOAD_RESULT: ${{ steps.upload.outputs.result }}
+          APK_SHA256: ${{ steps.upload.outputs.sha256 }}
+        run: |
+          : "${SENDTEXT_URL:?SENDTEXT_URL secret is not set}"
+          : "${SENDTEXT_TO:?SENDTEXT_TO secret is not set}"
+
+          # Build stage: report the first failing step, otherwise "all passed".
+          lib="${LIB_CONCLUSION:-skipped}"
+          apk="${APK_CONCLUSION:-skipped}"
+          ul="${UPLOAD_RESULT:-skipped}"
+          case "$lib" in
+            success) build="✅Rust库编译成功" ;;
+            failure) build="❌Rust库编译失败" ;;
+            *)       build="⚠️Rust库编译未执行" ;;
+          esac
+          case "$apk" in
+            success) build="$build / ✅APK编译成功" ;;
+            failure) build="$build / ❌APK编译失败" ;;
+            *)       build="$build / ⚠️APK编译未执行" ;;
+          esac
+
+          # Upload stage.
+          case "$ul" in
+            success) msg="$build / ✅上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v3.apk | SHA256 ${APK_SHA256:--}" ;;
+            failure) msg="$build / ❌上传失败" ;;
+            *)       msg="$build / ⚠️上传未执行" ;;
+          esac
+          msg="$msg | run ${{ github.run_id }}"
+
+          # The endpoint and recipient are secrets; token is the same one used
+          # for the upload. One notification per build stays well under the
+          # endpoint's 2-per-minute rate limit.
+          printf '{"token":"%s","msg":"%s","to":"%s"}' \
+            "$UPLOAD_TOKEN" "$msg" "$SENDTEXT_TO" > /tmp/sendtext.json
+          curl -fsS -X POST "$SENDTEXT_URL" \
+            -H "Content-Type: application/json" \
+            --data-binary @/tmp/sendtext.json \
+            || echo "sendText notification failed (non-fatal)"
 
       - name: Upload APK as workflow artifact (backup)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: rustdesk-vk-aarch64-${{ matrix.variant }}
-          path: ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ matrix.variant }}.apk
+          name: rustdesk-vk-aarch64-${{ env.VK_VARIANT }}
+          path: ./signed-apk/rustdesk-${{ env.VERSION }}-aarch64-${{ env.VK_VARIANT }}.apk
