@@ -22,6 +22,22 @@ import 'vk_store.dart';
 /// mouse-icon modifier is held.
 const double kRightClickSlop = 24.0;
 
+/// Slots used by the overlay's "+ 单个按键" picker, spread around the edges.
+const List<Offset> _kPickerSlots = [
+  Offset(6, 8),
+  Offset(94, 8),
+  Offset(6, 24),
+  Offset(94, 24),
+  Offset(6, 40),
+  Offset(94, 40),
+  Offset(6, 56),
+  Offset(94, 56),
+  Offset(6, 72),
+  Offset(94, 72),
+  Offset(6, 88),
+  Offset(94, 88),
+];
+
 /// Controller holding the active plan and edit state. Kept outside the widget
 /// so it survives rebuilds of the remote page.
 class VKOverlayController {
@@ -99,6 +115,10 @@ class _VKOverlayState extends State<VKOverlay> {
   final _KeyPointerState _drag = _KeyPointerState();
   final _KeyPointerState _scroll = _KeyPointerState();
 
+  /// Labels left logically down by the "锁定" press mode, released on the
+  /// next tap or when edit mode / the overlay is left.
+  final Set<String> _lockedKeys = <String>{};
+
   // The finger currently holding the Ctrl key, and the pending down/restore
   // pair. Using raw pointer events here (instead of GestureDetector) keeps the
   // hold out of the gesture arena, so a long hold never turns into edit mode
@@ -140,6 +160,10 @@ class _VKOverlayState extends State<VKOverlay> {
       _dispatcher.up('MOUSE_PRIMARY');
       _drag.dragging = false;
     }
+    for (final label in _lockedKeys) {
+      _dispatcher.up(label);
+    }
+    _lockedKeys.clear();
     if (vkRightClickModifierHeld) {
       vkResetRightClickModifier();
     }
@@ -177,7 +201,228 @@ class _VKOverlayState extends State<VKOverlay> {
 
   // ---- editing ------------------------------------------------------------
 
-  void _toggleEdit() => setState(() => ctrl.editing = !ctrl.editing);
+  // ---- adjustment panel state -------------------------------------------
+
+  /// Key currently selected in the UU-style adjustment panel.
+  int? _selectedKeyIndex;
+  bool _adjustExpanded = true;
+  bool _view3DControl = false;
+
+  /// Snapshot taken when entering edit mode, restored by 取消.
+  String? _editSnapshot;
+
+  VirtualKey? get _selectedKey {
+    final i = _selectedKeyIndex;
+    if (i == null) return null;
+    final keys = ctrl.plan.virtualKeys;
+    return i >= 0 && i < keys.length ? keys[i] : null;
+  }
+
+  void _toggleEdit() {
+    if (ctrl.editing) {
+      _exitEdit(save: true);
+    } else {
+      _editSnapshot = ctrl.plan.toPlanFile();
+      _selectedKeyIndex = null;
+      _adjustExpanded = true;
+      setState(() => ctrl.editing = true);
+    }
+  }
+
+  /// [save=false] restores the snapshot taken on entering edit mode.
+  void _exitEdit({required bool save}) {
+    if (!save && _editSnapshot != null) {
+      try {
+        ctrl.plan = VKPlan.fromPlanFile(_editSnapshot!);
+      } catch (_) {
+        // A corrupt snapshot must not block leaving edit mode.
+      }
+    }
+    if (save) ctrl.savePlan();
+    _editSnapshot = null;
+    _selectedKeyIndex = null;
+    _releaseAll();
+    setState(() => ctrl.editing = false);
+  }
+
+  // The UU slider shows 1..10 while the plan stores a logical-screen radius.
+  // 5 maps to the previous default of 20px.
+  double _radiusToSize(double radius) => ((radius - 10) / 2).clamp(1.0, 10.0);
+  double _sizeToRadius(double size) => 10 + size * 2;
+
+  void _updateSelectedKey(VirtualKey key) {
+    final i = _selectedKeyIndex;
+    if (i == null) return;
+    final keys = List<VirtualKey>.from(ctrl.plan.virtualKeys);
+    if (i < 0 || i >= keys.length) return;
+    keys[i] = key;
+    setState(() => ctrl.plan =
+        VKPlan(configInfo: ctrl.plan.configInfo, virtualKeys: keys));
+  }
+
+  void _setSelectedSize(double size) {
+    final key = _selectedKey;
+    if (key != null) {
+      _updateSelectedKey(
+          key.copyWith(icon: key.icon.copyWith(radius: _sizeToRadius(size))));
+    }
+  }
+
+  void _setSelectedOpacity(double value) {
+    final key = _selectedKey;
+    if (key != null) {
+      _updateSelectedKey(
+          key.copyWith(icon: key.icon.copyWith(opacity: value.roundToDouble())));
+    }
+  }
+
+  /// 0 = 单击, 1 = 锁定, 2 = 可移动 (UU's 按下后 options).
+  void _setPressMode(int mode) {
+    final key = _selectedKey;
+    if (key != null) {
+      _updateSelectedKey(key.copyWith(
+        extra: VKExtra(
+          pressCanBeDragged: mode == 2,
+          pressAndLock: mode == 1,
+          sensitivity: key.extra.sensitivity,
+        ),
+      ));
+    }
+  }
+
+  int _pressModeOf(VirtualKey key) {
+    if (key.extra.pressAndLock) return 1;
+    if (key.extra.pressCanBeDragged) return 2;
+    return 0;
+  }
+
+  void _deleteSelectedKey() {
+    final i = _selectedKeyIndex;
+    if (i == null) return;
+    final keys = List<VirtualKey>.from(ctrl.plan.virtualKeys);
+    if (i < 0 || i >= keys.length) return;
+    keys.removeAt(i);
+    setState(() {
+      ctrl.plan =
+          VKPlan(configInfo: ctrl.plan.configInfo, virtualKeys: keys);
+      _selectedKeyIndex = null;
+    });
+  }
+
+  Future<void> _renameSelectedKey() async {
+    final key = _selectedKey;
+    if (key == null) return;
+    final name = await _promptText('按键名称', key.displayName);
+    if (name != null && name.trim().isNotEmpty) {
+      _updateSelectedKey(key.copyWith(displayName: name.trim()));
+    }
+  }
+
+  Future<void> _renamePlan() async {
+    final name = await _promptText('方案名称', ctrl.plan.configInfo.name);
+    if (name != null && name.trim().isNotEmpty) {
+      setState(() => ctrl.plan = VKPlan(
+            configInfo: VKConfigInfo(
+                name: name.trim(), source: ctrl.plan.configInfo.source),
+            virtualKeys: ctrl.plan.virtualKeys,
+          ));
+    }
+  }
+
+  Future<String?> _promptText(String title, String value) {
+    final field = TextEditingController(text: value);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: field,
+          autofocus: true,
+          decoration: InputDecoration(hintText: title),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, field.text),
+              child: const Text('确定')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _clearPlan() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空按键'),
+        content: const Text('确定要清空当前方案的全部按键吗？'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('清空', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() {
+      ctrl.plan = VKPlan(
+          configInfo: ctrl.plan.configInfo, virtualKeys: const []);
+      _selectedKeyIndex = null;
+    });
+  }
+
+  /// "+ 单个按键" — pick from the same catalog used by the settings page.
+  Future<void> _pickKeyToAdd() async {
+    final item = await showDialog<VKCatalogItem>(
+      context: context,
+      builder: (_) => const _VKKeyPicker(),
+    );
+    if (item == null) return;
+    final keys = List<VirtualKey>.from(ctrl.plan.virtualKeys);
+    final slotIndex = keys.length;
+    final slot = _kPickerSlots[slotIndex % _kPickerSlots.length];
+    keys.add(VirtualKey(
+      label: item.label,
+      displayName: item.display,
+      type: item.type,
+      description: item.description,
+      macroSteps: item.macroSteps
+          .map((s) => VKMacroStep(label: s.label, durationMs: s.durationMs))
+          .toList(),
+      icon: VKIcon(
+        position: VKPosition(relX: slot.dx, relY: slot.dy),
+        radius: item.type == VKType.directionSwipeHold ? 46 : 20,
+      ),
+    ));
+    setState(() {
+      ctrl.plan =
+          VKPlan(configInfo: ctrl.plan.configInfo, virtualKeys: keys);
+      _selectedKeyIndex = slotIndex;
+      _adjustExpanded = true;
+    });
+  }
+
+  /// "+ 组合键" — reuse the combo editor from the settings page.
+  Future<void> _openComboEditor() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            VKSettingsPage(controller: ctrl, startInComboMode: true),
+      ),
+    );
+    setState(() {});
+  }
+
+  void _toggleView3D() {
+    setState(() => _view3DControl = !_view3DControl);
+    showToast(_view3DControl ? '3D视角控制已开启' : '3D视角控制已关闭');
+  }
 
   void _onDragUpdate(VirtualKey key, DragUpdateDetails d, Size canvas) {
     if (!ctrl.editing) return;
@@ -188,14 +433,12 @@ class _VKOverlayState extends State<VKOverlay> {
     final newY = (key.icon.position.relY + d.delta.dy / canvas.height * 100)
         .clamp(0.0, 100.0);
     final updated = key.copyWith(
-      icon: VKIcon(
+      icon: key.icon.copyWith(
         position: VKPosition(
           relX: newX,
           relY: newY,
           layout: key.icon.position.layout,
         ),
-        radius: key.icon.radius,
-        visibility: key.icon.visibility,
       ),
     );
     setState(() => ctrl.plan.virtualKeys[idx] = updated);
@@ -316,13 +559,7 @@ class _VKOverlayState extends State<VKOverlay> {
         for (var i = 0; i < keys.length; i++) {
           if (keys[i].label == 'FUNC:HIDE_ALL') continue;
           final k = keys[i];
-          keys[i] = k.copyWith(
-            icon: VKIcon(
-              position: k.icon.position,
-              radius: k.icon.radius,
-              visibility: !hide,
-            ),
-          );
+          keys[i] = k.copyWith(icon: k.icon.copyWith(visibility: !hide));
         }
         await ctrl.replacePlan(VKPlan(
             configInfo: ctrl.plan.configInfo, virtualKeys: keys));
@@ -385,10 +622,17 @@ class _VKOverlayState extends State<VKOverlay> {
 
       if (ctrl.editing) {
         children.add(Positioned(
-          top: 8,
+          top: 6,
           left: 8,
           right: 8,
-          child: _buildEditBar(context),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildEditBar(context),
+              if (_adjustExpanded) _buildAdjustPanel(context),
+              _buildCollapseHandle(),
+            ],
+          ),
         ));
       }
 
@@ -444,16 +688,22 @@ class _VKOverlayState extends State<VKOverlay> {
     final isModifier = key.label == 'RMB_MODIFIER';
     final isCtrlHold = key.label == 'CTRL_LEFT';
     final isJoystick = key.type == VKType.directionSwipeHold;
+    final selected =
+        ctrl.editing && _selectedKeyIndex == ctrl.plan.virtualKeys.indexOf(key);
+    final opacity = (key.icon.opacity / 100).clamp(0.05, 1.0);
     final color = ctrl.editing
-        ? Colors.orange.withOpacity(0.35)
-        : Colors.black.withOpacity(isWheel || isJoystick ? 0.12 : 0.28);
+        ? (selected ? Colors.blue : Colors.orange).withOpacity(0.35)
+        : Colors.black.withOpacity(
+            (isWheel || isJoystick ? 0.12 : 0.28) * opacity);
 
     final visual = Container(
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
         border: ctrl.editing
-            ? Border.all(color: Colors.orangeAccent, width: 1.5)
+            ? Border.all(
+                color: selected ? Colors.lightBlueAccent : Colors.orangeAccent,
+                width: selected ? 2.5 : 1.5)
             : null,
       ),
       alignment: Alignment.center,
@@ -484,6 +734,9 @@ class _VKOverlayState extends State<VKOverlay> {
     if (ctrl.editing) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
+        // Tap selects the key for the adjustment panel; dragging still moves it.
+        onTap: () => setState(
+            () => _selectedKeyIndex = ctrl.plan.virtualKeys.indexOf(key)),
         onLongPress: _toggleEdit,
         onPanUpdate: (d) => _onDragUpdate(key, d, canvas),
         child: visual,
@@ -558,18 +811,29 @@ class _VKOverlayState extends State<VKOverlay> {
     }
 
     // single_key: tap + optional drag-to-move (mouse buttons).
+    // 锁定 keeps the key logically down until it is tapped again (or edit
+    // mode is left); 单击 sends down/up on the same tap.
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: _toggleEdit,
-      onTapDown: (_) => _dispatcher.down(key.label),
-      onTapUp: (_) {
-        if (key.extra.pressAndLock) {
-          _dispatcher.tap(key.label);
-        } else {
+      onTapDown: (_) {
+        if (!key.extra.pressAndLock) {
+          _dispatcher.down(key.label);
+          return;
+        }
+        if (_lockedKeys.remove(key.label)) {
           _dispatcher.up(key.label);
+        } else {
+          _dispatcher.down(key.label);
+          _lockedKeys.add(key.label);
         }
       },
-      onTapCancel: () => _dispatcher.up(key.label),
+      onTapUp: (_) {
+        if (!key.extra.pressAndLock) _dispatcher.up(key.label);
+      },
+      onTapCancel: () {
+        if (!key.extra.pressAndLock) _dispatcher.up(key.label);
+      },
       // drag-to-move for mouse buttons (press + move + release).
       onPanStart: key.extra.pressCanBeDragged
           ? (d) {
@@ -598,14 +862,92 @@ class _VKOverlayState extends State<VKOverlay> {
 
   Widget _buildEditBar(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      color: Colors.black87,
-      child: Row(
-        children: [
-          const Text('VK',
-              style: TextStyle(color: Colors.white, fontSize: 12)),
-          const Spacer(),
-          _barButton('设置', () async {
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: const BoxDecoration(color: Color(0xD9122438)),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Plan name with a pencil, like UU's 剑侠情缘·2 entry.
+            InkWell(
+              onTap: _renamePlan,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                    color: const Color(0xFF263846),
+                    borderRadius: BorderRadius.circular(5)),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 110),
+                      child: Text(
+                        ctrl.plan.configInfo.name,
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 12),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    const Icon(Icons.edit, size: 12, color: Colors.white70),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 5),
+            _editButton('+ 单个按键', _pickKeyToAdd),
+            _editButton('+ 组合键', _openComboEditor),
+            _editButton('3D视角控制', _toggleView3D, active: _view3DControl),
+            const SizedBox(width: 5),
+            _editButton('清空', _clearPlan, muted: true),
+            _editButton('取消', () => _exitEdit(save: false), muted: true),
+            _editButton('保存', () => _exitEdit(save: true), primary: true),
+            const SizedBox(width: 3),
+            _moreButton(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _editButton(String label, VoidCallback onPressed,
+      {bool primary = false, bool muted = false, bool active = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: SizedBox(
+        height: 30,
+        child: ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primary
+                ? const Color(0xFF3C7BFF)
+                : active
+                    ? Colors.blueGrey
+                    : const Color(0xFF263846),
+            foregroundColor: muted ? Colors.white70 : Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(5)),
+          ),
+          onPressed: onPressed,
+          child: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+      ),
+    );
+  }
+
+  /// The settings / preset / import / export actions that used to occupy the
+  /// old edit bar are kept in an overflow menu so the toolbar can match UU's.
+  Widget _moreButton(BuildContext context) {
+    return PopupMenuButton<String>(
+      icon: const Icon(Icons.more_vert, color: Colors.white, size: 18),
+      color: const Color(0xFF202125),
+      onSelected: (value) async {
+        switch (value) {
+          case 'settings':
             await Navigator.push(
               context,
               MaterialPageRoute<void>(
@@ -613,19 +955,176 @@ class _VKOverlayState extends State<VKOverlay> {
               ),
             );
             setState(() {});
-          }),
-          _barButton('预设', () => _pickPreset(context)),
-          _barButton('导出', () => _exportPlan()),
-          _barButton('导入', () => _importPlan()),
-          _barButton('默认', () async {
+            break;
+          case 'preset':
+            await _pickPreset(context);
+            setState(() => _selectedKeyIndex = null);
+            break;
+          case 'export':
+            await _exportPlan();
+            break;
+          case 'import':
+            await _importPlan();
+            setState(() => _selectedKeyIndex = null);
+            break;
+          case 'default':
             await ctrl.replacePlan(buildDefaultVKPlan());
+            setState(() => _selectedKeyIndex = null);
             showToast('VK plan reset');
-          }),
-          _barButton('完成', () {
-            ctrl.savePlan();
-            _toggleEdit();
-          }),
+            break;
+        }
+      },
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 'settings', child: Text('设置')),
+        PopupMenuItem(value: 'preset', child: Text('预设')),
+        PopupMenuItem(value: 'export', child: Text('导出')),
+        PopupMenuItem(value: 'import', child: Text('导入')),
+        PopupMenuItem(value: 'default', child: Text('默认')),
+      ],
+    );
+  }
+
+  /// UU's per-key adjustment panel: name, size, opacity and press behaviour.
+  Widget _buildAdjustPanel(BuildContext context) {
+    final key = _selectedKey;
+    final size = key == null ? 5.0 : _radiusToSize(key.icon.radius);
+    final opacity = key == null ? 100.0 : key.icon.opacity;
+    final pressMode = key == null ? 0 : _pressModeOf(key);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+      decoration: const BoxDecoration(color: Color(0xB3152C42)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              InkWell(
+                onTap: key == null ? null : _renameSelectedKey,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFF263846),
+                      borderRadius: BorderRadius.circular(5)),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        key?.displayName ?? '未选择按键（点按主屏按键）',
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 12),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.edit, size: 12, color: Colors.white70),
+                    ],
+                  ),
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: key == null ? null : _deleteSelectedKey,
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
+                tooltip: '删除按键',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              const Text('按键大小：',
+                  style: TextStyle(color: Colors.white, fontSize: 12)),
+              Expanded(
+                child: Slider(
+                  value: size,
+                  min: 1,
+                  max: 10,
+                  divisions: 9,
+                  activeColor: Colors.blueAccent,
+                  onChanged: key == null ? null : _setSelectedSize,
+                ),
+              ),
+              SizedBox(
+                  width: 18,
+                  child: Text('${size.round()}',
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 12))),
+              const SizedBox(width: 10),
+              const Text('不透明度：',
+                  style: TextStyle(color: Colors.white, fontSize: 12)),
+              Expanded(
+                child: Slider(
+                  value: opacity,
+                  min: 0,
+                  max: 100,
+                  divisions: 10,
+                  activeColor: Colors.blueAccent,
+                  onChanged: key == null ? null : _setSelectedOpacity,
+                ),
+              ),
+              SizedBox(
+                  width: 26,
+                  child: Text('${opacity.round()}',
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 12))),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('按下后：',
+                  style: TextStyle(color: Colors.white, fontSize: 12)),
+              _pressRadio('单击', 0, pressMode, key == null),
+              _pressRadio('锁定', 1, pressMode, key == null),
+              _pressRadio('可移动', 2, pressMode, key == null),
+            ],
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _pressRadio(String label, int value, int groupValue, bool disabled) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Radio<int>(
+          value: value,
+          groupValue: groupValue,
+          onChanged: disabled ? null : (_) => _setPressMode(value),
+          activeColor: Colors.blueAccent,
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        Text(label,
+            style: TextStyle(
+                color: disabled ? Colors.white30 : Colors.white,
+                fontSize: 12)),
+        const SizedBox(width: 10),
+      ],
+    );
+  }
+
+  Widget _buildCollapseHandle() {
+    return Align(
+      alignment: Alignment.center,
+      child: GestureDetector(
+        onTap: () => setState(() => _adjustExpanded = !_adjustExpanded),
+        child: Container(
+          width: 46,
+          height: 20,
+          decoration: const BoxDecoration(
+            color: Color(0xD9263846),
+            borderRadius:
+                BorderRadius.vertical(bottom: Radius.circular(10)),
+          ),
+          child: Icon(
+            _adjustExpanded ? Icons.expand_less : Icons.expand_more,
+            color: Colors.white,
+            size: 18,
+          ),
+        ),
       ),
     );
   }
@@ -675,10 +1174,236 @@ class _VKOverlayState extends State<VKOverlay> {
     }
   }
 
-  Widget _barButton(String label, VoidCallback onPressed) {
-    return TextButton(
-      onPressed: onPressed,
-      child: Text(label, style: const TextStyle(color: Colors.white)),
+}
+
+/// Catalog dialog opened by the toolbar's "+ 单个按键" button. Tapping an
+/// entry returns it to the overlay, which adds a key at the next free slot.
+class _VKKeyPicker extends StatefulWidget {
+  const _VKKeyPicker();
+
+  @override
+  State<_VKKeyPicker> createState() => _VKKeyPickerState();
+}
+
+class _VKKeyPickerState extends State<_VKKeyPicker>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tab = TabController(length: 3, vsync: this);
+  bool _numeric = false;
+
+  @override
+  void dispose() {
+    _tab.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: const Color(0xFF18191C),
+      insetPadding: const EdgeInsets.all(12),
+      child: SizedBox(
+        width: double.maxFinite,
+        height: 480,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(12, 12, 12, 4),
+              child: Text('点击下方按键 添加对应按键 到主屏',
+                  style: TextStyle(color: Colors.white70, fontSize: 12)),
+            ),
+            TabBar(
+              controller: _tab,
+              indicatorColor: Colors.blueAccent,
+              labelColor: Colors.blueAccent,
+              unselectedLabelColor: Colors.white60,
+              tabs: const [
+                Tab(text: '主键盘'),
+                Tab(text: '鼠标按键与轮盘'),
+                Tab(text: '功能键'),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(controller: _tab, children: [
+                _keyboardTab(),
+                _mouseTab(),
+                _functionTab(),
+              ]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _keyboardTab() {
+    final cluster =
+        _numeric ? vkNumericClusterRows : vkControlClusterRows;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              _clusterToggle('控制键', !_numeric),
+              _clusterToggle('数字键', _numeric),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: Column(
+                  children: [
+                    for (final row in vkKeyboardRows)
+                      Row(
+                        children: [
+                          for (final cell in row)
+                            Expanded(
+                              flex: (cell.flex * 10).round(),
+                              child: _keyButton(cell.label, cell.display),
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 1,
+                child: Column(
+                  children: [
+                    for (final row in cluster)
+                      Row(
+                        children: [
+                          for (final cell in row)
+                            Expanded(
+                                child: _keyButton(cell.label, cell.display)),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _clusterToggle(String text, bool active) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: SizedBox(
+        width: 64,
+        height: 28,
+        child: ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor:
+                active ? Colors.blueAccent : const Color(0xFF3A3B40),
+            padding: EdgeInsets.zero,
+          ),
+          onPressed: () => setState(() => _numeric = text == '数字键'),
+          child: Text(text,
+              style: const TextStyle(fontSize: 11, color: Colors.white)),
+        ),
+      ),
+    );
+  }
+
+  Widget _keyButton(String label, String display) {
+    return Padding(
+      padding: const EdgeInsets.all(1.5),
+      child: SizedBox(
+        height: catalogKeyHeight,
+        child: ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF3A3B40),
+            foregroundColor: Colors.white,
+            padding: EdgeInsets.zero,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+          ),
+          onPressed: () =>
+              Navigator.pop(context, VKCatalogItem(label, display)),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(display, style: const TextStyle(fontSize: 11)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _mouseTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              _catalogCard(kWASDJoystick),
+              _catalogCard(kArrowJoystick),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (final group in vkMouseGroups) ...[
+            Text(group.title,
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final item in group.items) _catalogCard(item),
+              ],
+            ),
+            const SizedBox(height: 10),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _functionTab() {
+    return GridView.count(
+      crossAxisCount: 2,
+      padding: const EdgeInsets.all(10),
+      mainAxisSpacing: 8,
+      crossAxisSpacing: 8,
+      childAspectRatio: 1.7,
+      children: [for (final card in vkFunctionCards) _catalogCard(card)],
+    );
+  }
+
+  Widget _catalogCard(VKCatalogItem item) {
+    return SizedBox(
+      width: 96,
+      height: 58,
+      child: ElevatedButton(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: const Color(0xFF3A3B40),
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        ),
+        onPressed: () => Navigator.pop(context, item),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(item.icon ?? Icons.touch_app, size: 18),
+            Text(item.display,
+                style: const TextStyle(fontSize: 10),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis),
+          ],
+        ),
+      ),
     );
   }
 }
