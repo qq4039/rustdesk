@@ -276,14 +276,64 @@ class _VKOverlayState extends State<VKOverlay> {
   /// next tap or when edit mode / the overlay is left.
   final Set<String> _lockedKeys = <String>{};
 
-  // The finger currently holding the Ctrl key, and the pending down/restore
-  // pair. Using raw pointer events here (instead of GestureDetector) keeps the
-  // hold out of the gesture arena, so a long hold never turns into edit mode
-  // and never cancels the key-up. The restore callback is stored before the
-  // first await so a quick tap can never release before the down went out.
-  int? _ctrlHoldPointer;
-  Future<void>? _ctrlHoldPress;
-  void Function()? _ctrlRestore;
+  /// Labels of the keys that are currently logically *down*.
+  ///
+  /// A key is down while a finger is on it and — for keys with the "按下后
+  /// 锁定" (press and lock) mode — also after the finger was lifted, until
+  /// the key is tapped again. The set drives the icon colour so that the
+  /// user can see which keys are pressed.
+  final Set<String> _downKeys = <String>{};
+
+  // ---- held modifier key (ctrl / shift / alt / meta) ----------------------
+
+  /// The modifier key that is currently logically down, either because a
+  /// finger holds it or because it was locked with the "按下后 锁定" mode.
+  ///
+  /// While it is set the peer keeps the modifier key pressed, so the next
+  /// tap on the remote screen becomes a *modified* click.
+  String? _activeModifierLabel;
+
+  /// The finger that currently holds the modifier key. -1 / null means that
+  /// no finger holds it (the key is locked instead).
+  int? _modifierPointer;
+
+  /// Pending "key down" of the held modifier. Stored before the first await
+  /// so that a quick tap can never release the key before the down went out.
+  Future<void>? _modifierPress;
+
+  /// Restores the modifier flags of the [InputModel] after the modifier key
+  /// was released.
+  void Function()? _modifierRestore;
+
+  /// Per pointer: did it go down on a virtual key or on the floating menu?
+  ///
+  /// Such a pointer belongs to the overlay and must never reach the remote
+  /// screen.
+  final Map<int, bool> _pointerOnOverlayUi = <int, bool>{};
+
+  /// Hit areas of the virtual keys, in canvas coordinates.
+  ///
+  /// Kept as a field (instead of a local of [build]) so that the pointer
+  /// handlers can tell whether a pointer started on a virtual key.
+  final List<(Offset, double)> _keyAreas = <(Offset, double)>[];
+
+  /// Key of the floating menu (edit toolbar + adjustment panel). Used to
+  /// measure the menu so that the canvas layer can ignore gestures that start
+  /// on it.
+  final GlobalKey _editUiKey = GlobalKey();
+
+  /// Key of the overlay's root stack, used as the origin of the canvas
+  /// coordinate system when measuring the floating menu.
+  final GlobalKey _overlayKey = GlobalKey();
+
+  /// Rect of the floating menu in canvas coordinates, or null when the menu
+  /// is not shown (or not measured yet).
+  Rect? _editUiRect;
+
+  /// Per-key flag: did the current tap of a "press and lock" key *release* the
+  /// key instead of pressing it? Used to undo the press when the gesture is
+  /// cancelled (e.g. a long press that opens the edit mode).
+  final Map<String, bool> _pressUnlock = <String, bool>{};
 
   /// Global position where each active pointer went down. Used to tell a
   /// second finger that tapped the canvas apart from the finger that holds
@@ -297,6 +347,17 @@ class _VKOverlayState extends State<VKOverlay> {
 
   VKOverlayController get ctrl => widget.controller;
 
+  /// True once [dispose] ran. A disposed state must not call `setState`
+  /// anymore, not even while the element is still being unmounted.
+  bool _disposed = false;
+
+  /// `setState` that is safe to call from an async callback that may run
+  /// after the overlay was disposed.
+  void _safeSetState() {
+    if (_disposed || !mounted) return;
+    setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -308,15 +369,17 @@ class _VKOverlayState extends State<VKOverlay> {
   }
 
   void _onControllerChanged() {
-    if (mounted) setState(() {});
+    _safeSetState();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     widget.controller.removeListener(_onControllerChanged);
     _releaseAll();
     ctrl.editing = false;
     vkHitTestVirtualKey = null;
+    vkHitTestOverlayUi = null;
     super.dispose();
   }
 
@@ -330,39 +393,88 @@ class _VKOverlayState extends State<VKOverlay> {
       _dispatcher.up(label);
     }
     _lockedKeys.clear();
+    _downKeys.clear();
+    _pressUnlock.clear();
     if (vkRightClickModifierHeld) {
       vkResetRightClickModifier();
     }
-    if (_ctrlHoldPointer != null) {
-      _releaseCtrlHold();
-    }
+    // A held modifier must not stay pressed on the peer.
+    _releaseModifier();
+    // Safety net: no modifier may stay "held" after the overlay is gone.
+    vkHeldModifierLabels.clear();
   }
 
-  // ---- ctrl hold ----------------------------------------------------------
+  // ---- modifier hold ------------------------------------------------------
 
-  void _beginCtrlHold(int pointer) {
-    if (_ctrlHoldPointer != null) return; // already held by another finger
-    _ctrlHoldPointer = pointer;
-    final press = _dispatcher.ctrlDown();
+  /// Press a virtual modifier key (ctrl / shift / alt / meta) for real.
+  ///
+  /// The key-down event goes to the peer, so the peer really holds the
+  /// modifier. In addition the matching modifier flag on the [InputModel] is
+  /// raised, so that a following mouse click is delivered as a *modified*
+  /// click (ctrl+click, shift+click, ...).
+  void _beginModifierHold(int pointer, String label) {
+    if (_activeModifierLabel != null) return; // one modifier at a time
+    _activeModifierLabel = label;
+    _modifierPointer = pointer;
+    _downKeys.add(label);
+    vkHeldModifierLabels.add(label);
+    _safeSetState();
     // Store the future before awaiting: a release that lands in the meantime
     // must still wait for the "down" before sending the "up".
-    _ctrlHoldPress = press.then((restore) => _ctrlRestore = restore);
+    final press = _dispatcher.modifierDown(label);
+    _modifierPress = press.then((restore) => _modifierRestore = restore);
   }
 
-  Future<void> _releaseCtrlHold() async {
-    final pointer = _ctrlHoldPointer;
-    if (pointer == null) return;
-    _ctrlHoldPointer = null;
-    final press = _ctrlHoldPress;
-    _ctrlHoldPress = null;
+  /// Release the held modifier key and restore the modifier flags.
+  Future<void> _releaseModifier() async {
+    final label = _activeModifierLabel;
+    if (label == null) return;
+    _activeModifierLabel = null;
+    _modifierPointer = null;
+    vkHeldModifierLabels.remove(label);
+    _downKeys.remove(label);
+    _safeSetState();
+    // The key-down must have reached the peer before the key-up.
+    final press = _modifierPress;
+    _modifierPress = null;
     if (press != null) {
       await press;
     }
-    final restore = _ctrlRestore;
-    _ctrlRestore = null;
-    if (restore != null) {
-      await _dispatcher.ctrlUp(restore);
+    final restore = _modifierRestore;
+    _modifierRestore = null;
+    await _dispatcher.modifierUp(label, restore);
+  }
+
+  /// A pointer went down on a virtual modifier key.
+  void _onModifierPointerDown(PointerDownEvent e, VirtualKey key) {
+    final label = key.label;
+    if (_activeModifierLabel == label) {
+      // The key is already held (locked with "按下后 锁定"): this tap
+      // releases it again.
+      _releaseModifier();
+      return;
     }
+    if (_activeModifierLabel != null) return; // another modifier is held
+    _beginModifierHold(e.pointer, label);
+  }
+
+  /// A pointer went up on a virtual modifier key.
+  Future<void> _onModifierPointerUp(PointerUpEvent e, VirtualKey key) async {
+    if (_modifierPointer != e.pointer) return;
+    if (key.extra.pressAndLock) {
+      // The key stays pressed after the finger is lifted; the next tap on
+      // the key releases it (see [_onModifierPointerDown]).
+      _modifierPointer = null;
+      return;
+    }
+    await _releaseModifier();
+  }
+
+  /// The gesture on a virtual modifier key was cancelled (e.g. the finger
+  /// slid away). The modifier must not stay pressed in that case.
+  Future<void> _onModifierPointerCancel(PointerCancelEvent e) async {
+    if (_modifierPointer != e.pointer) return;
+    await _releaseModifier();
   }
 
   // ---- editing ------------------------------------------------------------
@@ -736,6 +848,8 @@ class _VKOverlayState extends State<VKOverlay> {
   Widget build(BuildContext context) {
     if (!ctrl.enabled) {
       vkHitTestVirtualKey = null;
+      vkHitTestOverlayUi = null;
+      _keyAreas.clear();
       return const Offstage();
     }
     return LayoutBuilder(builder: (context, constraints) {
@@ -759,11 +873,14 @@ class _VKOverlayState extends State<VKOverlay> {
           child: _buildKey(key, radius, canvas),
         ));
       }
+      _keyAreas
+        ..clear()
+        ..addAll(keyAreas);
 
       // The overlay is placed inside the canvas widget, so its local
       // coordinates match the canvas' ones.
       vkHitTestVirtualKey = (Offset position) {
-        for (final area in keyAreas) {
+        for (final area in _keyAreas) {
           if ((position - area.$1).distance <= area.$2) {
             return true;
           }
@@ -771,12 +888,21 @@ class _VKOverlayState extends State<VKOverlay> {
         return false;
       };
 
+      // Hit test for everything the overlay draws on top of the remote
+      // screen: the virtual keys *and* the floating edit menu. The canvas
+      // gesture layer is an ancestor of the overlay and therefore receives
+      // the menu's pointer events as well; it uses this test to ignore
+      // them, so that clicking a slider of the menu never clicks the
+      // remote screen.
+      vkHitTestOverlayUi = (Offset position) => _isOnOverlayUi(position);
+
       if (ctrl.editing) {
         children.add(Positioned(
           top: 6,
           left: 8,
           right: 8,
           child: Column(
+            key: _editUiKey,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildEditBar(context),
@@ -795,57 +921,225 @@ class _VKOverlayState extends State<VKOverlay> {
         onPointerDown: _onPointerDown,
         onPointerUp: _onPointerUp,
         onPointerCancel: _onPointerCancel,
-        child: Stack(children: children),
+        child: Stack(key: _overlayKey, children: children),
       );
     });
   }
 
+  /// Measure the floating menu so that the canvas layer can ignore the
+  /// gestures that start on it.
+  ///
+  /// The result is cached in [_editUiRect] and expressed in canvas
+  /// coordinates (the overlay is laid out inside the canvas widget, so the
+  /// two spaces are identical).
+  void _measureEditUi() {
+    if (!ctrl.editing) {
+      _editUiRect = null;
+      return;
+    }
+    final menuContext = _editUiKey.currentContext;
+    final overlayContext = _overlayKey.currentContext;
+    if (menuContext == null || overlayContext == null) {
+      _editUiRect = null;
+      return;
+    }
+    final menuObject = menuContext.findRenderObject();
+    final overlayObject = overlayContext.findRenderObject();
+    if (menuObject is! RenderBox || overlayObject is! RenderBox) {
+      _editUiRect = null;
+      return;
+    }
+    if (!menuObject.hasSize || !overlayObject.hasSize) {
+      _editUiRect = null;
+      return;
+    }
+    final origin =
+        menuObject.localToGlobal(Offset.zero, ancestor: overlayObject);
+    _editUiRect = origin & menuObject.size;
+  }
+
   // ---- pointer tracking / right click -------------------------------------
+
+  /// True when the position is on the overlay's own UI, i.e. on a virtual key
+  /// or on the floating edit menu.
+  ///
+  /// The positions are in canvas coordinates: the overlay is laid out inside
+  /// the canvas widget, so both spaces are identical.
+  bool _isOnOverlayUi(Offset localPosition) {
+    for (final area in _keyAreas) {
+      if ((localPosition - area.$1).distance <= area.$2) {
+        return true;
+      }
+    }
+    _measureEditUi();
+    final menu = _editUiRect;
+    return menu != null && menu.contains(localPosition);
+  }
 
   void _onPointerDown(PointerDownEvent e) {
     _pointerDownPositions[e.pointer] = e.position;
     _pointerDownLocalPositions[e.pointer] = e.localPosition;
+    // Remember whether this pointer belongs to the overlay (a virtual key or
+    // the floating menu) instead of the remote screen.
+    _pointerOnOverlayUi[e.pointer] = _isOnOverlayUi(e.localPosition);
+    // Drop a stale "click already sent" flag. The canvas layer always
+    // consumes it while the very same pointer-up event is dispatched, so
+    // anything left over belongs to an earlier gesture that the canvas did
+    // not recognise as a tap (a long press, for example) and must not
+    // swallow the next tap.
+    vkTakeCanvasClickConsumed();
+    vkTakeRightClickConsumed();
   }
 
   void _onPointerCancel(PointerCancelEvent e) {
     _pointerDownPositions.remove(e.pointer);
     _pointerDownLocalPositions.remove(e.pointer);
+    _pointerOnOverlayUi.remove(e.pointer);
   }
 
   /// A pointer that goes up while the mouse-icon key is held, and that did not
   /// start on the icon itself, is a right click on the remote canvas.
+  ///
+  /// The same applies to a virtual modifier key (ctrl / shift / alt / meta):
+  /// while it is held, a tap on the remote screen becomes a *modified* left
+  /// click at the tapped position.
   Future<void> _onPointerUp(PointerUpEvent e) async {
     final start = _pointerDownPositions.remove(e.pointer);
     final localStart = _pointerDownLocalPositions.remove(e.pointer);
-    if (!vkRightClickModifierHeld) return;
+    final onOverlayUi = _pointerOnOverlayUi.remove(e.pointer) ?? false;
+    // A pointer that started on the overlay itself (a virtual key, the
+    // floating menu) must never produce a click on the remote screen.
+    if (onOverlayUi) return;
     // The finger that holds the mouse icon must not trigger the click.
     if (e.pointer == vkRightClickModifierPointer) return;
     // Only a tap (no significant movement) counts as a click.
     if (start != null && (e.position - start).distance > kRightClickSlop) return;
-    vkConsumeRightClick();
-    // Move the remote mouse to the tapped position first, so the right
-    // click lands where the user tapped instead of wherever the mouse
-    // happened to be.
-    final moveMouseTo = widget.moveMouseTo;
-    if (moveMouseTo != null && localStart != null) {
-      await moveMouseTo(localStart);
+
+    if (vkRightClickModifierHeld) {
+      vkConsumeRightClick();
+      // Move the remote mouse to the tapped position first, so the right
+      // click lands where the user tapped instead of wherever the mouse
+      // happened to be.
+      final moveMouseTo = widget.moveMouseTo;
+      if (moveMouseTo != null && localStart != null) {
+        await moveMouseTo(localStart);
+      }
+      await _dispatcher.tap('MOUSE_SECONDARY');
+      return;
     }
-    await _dispatcher.tap('MOUSE_SECONDARY');
+
+    // A virtual modifier key (ctrl / shift / alt / meta) is held: the tap
+    // on the remote screen becomes a left click that carries the modifier.
+    // The mouse is moved to the tapped position first, so that the click
+    // lands where the user tapped.
+    //
+    // The flag is raised *before* the first await so that the canvas layer,
+    // which handles the same pointer event right after this listener, sees
+    // it and suppresses its own click.
+    if (vkModifierHeld) {
+      vkConsumeCanvasClick();
+      final moveMouseTo = widget.moveMouseTo;
+      if (moveMouseTo != null && localStart != null) {
+        await moveMouseTo(localStart);
+      }
+      await _dispatcher.tap('MOUSE_PRIMARY');
+    }
+  }
+
+  // ---- single key press / lock -------------------------------------------
+
+  /// The finger went down on an ordinary virtual key.
+  ///
+  /// With the "按下后 锁定" (press and lock) mode the key stays pressed
+  /// after the finger is lifted; tapping it again releases it. Without the
+  /// mode the key is released when the finger is lifted.
+  void _onKeyTapDown(VirtualKey key) {
+    final label = key.label;
+    if (!key.extra.pressAndLock) {
+      _downKeys.add(label);
+      _safeSetState();
+      _dispatcher.down(label);
+      return;
+    }
+    if (_lockedKeys.remove(label)) {
+      // The key was locked: this tap releases it again.
+      _pressUnlock[label] = true;
+      _downKeys.remove(label);
+      _safeSetState();
+      _dispatcher.up(label);
+    } else {
+      // The key was not pressed: press it and keep it pressed.
+      _lockedKeys.add(label);
+      _downKeys.add(label);
+      _safeSetState();
+      _dispatcher.down(label);
+    }
+  }
+
+  /// The finger was lifted from an ordinary virtual key.
+  void _onKeyTapUp(VirtualKey key) {
+    final label = key.label;
+    _pressUnlock.remove(label);
+    if (key.extra.pressAndLock) {
+      // The key stays pressed (locked) until it is tapped again.
+      return;
+    }
+    _downKeys.remove(label);
+    _safeSetState();
+    _dispatcher.up(label);
+  }
+
+  /// The gesture on an ordinary virtual key was cancelled (e.g. a long press
+  /// opened the edit mode). The press that happened in [_onKeyTapDown] has to
+  /// be undone, otherwise the key would stay pressed on the peer.
+  void _onKeyTapCancel(VirtualKey key) {
+    final label = key.label;
+    if (!key.extra.pressAndLock) {
+      _downKeys.remove(label);
+      _safeSetState();
+      _dispatcher.up(label);
+      return;
+    }
+    final wasUnlock = _pressUnlock.remove(label) ?? false;
+    if (wasUnlock) {
+      // The tap released the key -> press it again.
+      _lockedKeys.add(label);
+      _downKeys.add(label);
+      _safeSetState();
+      _dispatcher.down(label);
+    } else {
+      // The tap pressed the key -> release it again.
+      _lockedKeys.remove(label);
+      _downKeys.remove(label);
+      _safeSetState();
+      _dispatcher.up(label);
+    }
   }
 
   Widget _buildKey(VirtualKey key, double radius, Size canvas) {
     final isWheel = key.type == VKType.directionalMouseScroll ||
         key.label == 'WHEEL_BOTH';
     final isModifier = key.label == 'RMB_MODIFIER';
-    final isCtrlHold = key.label == 'CTRL_LEFT';
+    // ctrl / shift / alt / meta: holding them keeps the key really pressed
+    // on the peer, so that the next tap on the remote screen becomes a
+    // modified click.
+    final isVirtualModifier = _dispatcher.isModifierLabel(key.label);
     final isJoystick = key.type == VKType.directionSwipeHold;
     final selected =
         ctrl.editing && ctrl.selectedIndex == ctrl.plan.virtualKeys.indexOf(key);
     final opacity = (key.icon.opacity / 100).clamp(0.05, 1.0);
-    final color = ctrl.editing
-        ? (selected ? Colors.blue : Colors.orange).withOpacity(0.35)
-        : Colors.black.withOpacity(
-            (isWheel || isJoystick ? 0.12 : 0.28) * opacity);
+    // A key that is logically down (held by a finger, or locked with the
+    // "按下后 锁定" mode) is painted in a different colour.
+    final isDown = _downKeys.contains(key.label);
+    final Color color;
+    if (ctrl.editing) {
+      color = (selected ? Colors.blue : Colors.orange).withOpacity(0.35);
+    } else if (isDown) {
+      color = Colors.blueAccent.withOpacity(0.55 * opacity);
+    } else {
+      color = Colors.black.withOpacity(
+          (isWheel || isJoystick ? 0.12 : 0.28) * opacity);
+    }
 
     final visual = Container(
       decoration: BoxDecoration(
@@ -939,16 +1233,20 @@ class _VKOverlayState extends State<VKOverlay> {
       );
     }
 
-    // Ctrl: hold the finger on the key to keep VK_CONTROL logically down.
-    // Raw pointer events avoid the gesture arena so a long hold never
-    // triggers edit mode. In edit mode the key falls through to the normal
-    // GestureDetector below so it can still be dragged.
-    if (isCtrlHold && !ctrl.editing) {
+    // Modifier keys (ctrl / shift / alt / meta): hold the finger on the key
+    // to keep it really pressed on the peer; the next tap on the remote
+    // screen then becomes a modified click.
+    //
+    // Raw pointer events are used so that holding the key does not compete
+    // in the gesture arena with a second finger tapping the canvas below.
+    // In edit mode the key falls through to the normal GestureDetector
+    // below so it can still be dragged.
+    if (isVirtualModifier && !ctrl.editing) {
       return Listener(
         behavior: HitTestBehavior.opaque,
-        onPointerDown: (e) => _beginCtrlHold(e.pointer),
-        onPointerUp: (e) => _releaseCtrlHold(),
-        onPointerCancel: (e) => _releaseCtrlHold(),
+        onPointerDown: (e) => _onModifierPointerDown(e, key),
+        onPointerUp: (e) => _onModifierPointerUp(e, key),
+        onPointerCancel: (e) => _onModifierPointerCancel(e),
         child: visual,
       );
     }
@@ -970,24 +1268,9 @@ class _VKOverlayState extends State<VKOverlay> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: _toggleEdit,
-      onTapDown: (_) {
-        if (!key.extra.pressAndLock) {
-          _dispatcher.down(key.label);
-          return;
-        }
-        if (_lockedKeys.remove(key.label)) {
-          _dispatcher.up(key.label);
-        } else {
-          _dispatcher.down(key.label);
-          _lockedKeys.add(key.label);
-        }
-      },
-      onTapUp: (_) {
-        if (!key.extra.pressAndLock) _dispatcher.up(key.label);
-      },
-      onTapCancel: () {
-        if (!key.extra.pressAndLock) _dispatcher.up(key.label);
-      },
+      onTapDown: (_) => _onKeyTapDown(key),
+      onTapUp: (_) => _onKeyTapUp(key),
+      onTapCancel: () => _onKeyTapCancel(key),
       // drag-to-move for mouse buttons (press + move + release).
       onPanStart: key.extra.pressCanBeDragged
           ? (d) {
