@@ -16,7 +16,9 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../common.dart';
+// See the note in vk_overlay.dart: hide common.dart's own `Dialog` so it does
+// not clash with material's `Dialog`.
+import '../../../common.dart' hide Dialog;
 import 'vk_catalog.dart';
 import 'vk_model.dart';
 import 'vk_overlay.dart';
