@@ -33,8 +33,10 @@ class VKKeyAction extends VKAction {
 enum _MouseButton { left, right, wheel, back, forward }
 
 class VKMouseButtonAction extends VKAction {
-  final _MouseButton button;
-  const VKMouseButtonAction._(this.button);
+  // Private: the public API exposes the [mouseButtons] getter instead, so the
+  // internal enum does not leak into the public API.
+  final _MouseButton _button;
+  const VKMouseButtonAction._(this._button);
 
   static const left = VKMouseButtonAction._(_MouseButton.left);
   static const right = VKMouseButtonAction._(_MouseButton.right);
@@ -42,7 +44,7 @@ class VKMouseButtonAction extends VKAction {
   static const back = VKMouseButtonAction._(_MouseButton.back);
   static const forward = VKMouseButtonAction._(_MouseButton.forward);
 
-  MouseButtons get mouseButtons => switch (button) {
+  MouseButtons get mouseButtons => switch (_button) {
         _MouseButton.left => MouseButtons.left,
         _MouseButton.right => MouseButtons.right,
         _MouseButton.wheel => MouseButtons.wheel,
