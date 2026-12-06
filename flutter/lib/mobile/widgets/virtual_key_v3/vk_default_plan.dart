@@ -100,7 +100,8 @@ VirtualKey _single(String label, String displayName, double relX, double relY,
 /// The plan NetEase UU ships as its own default
 /// (`assets/vkplan/default_vk_plan.json` inside the UU APK).
 ///
-/// The joystick entry ("W+A+S+D") is dropped: v2 has no joystick.
+/// The joystick entry ("W+A+S+D") is kept: v3 can add joysticks from the
+/// full-screen picker page (see vk_picker_page.dart).
 VKPlan buildUUPresetPlan() {
   final plan = VKPlan.fromPlanFile(uuDefaultPlanJson);
   return VKPlan(
