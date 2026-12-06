@@ -1,9 +1,9 @@
-# Build the v2 virtual-key variant:
-#   v2 -> flutter/lib/mobile/widgets/virtual_key_v2/ + common/widgets/remote_input_v2.dart
-#         (fixed key layout + joystick + new touch gestures)
-# The v1 variant is no longer maintained or built.
+# Build the v3 virtual-key variant (UU-style settings page):
+#   v3 -> flutter/lib/mobile/widgets/virtual_key_v3/ + common/widgets/remote_input_v2.dart
+#         (UU-style settings page + fixed layout + joystick + new touch gestures)
+# The v1/v2 variants are no longer built.
 # Only aarch64 Android is built; all other platforms are intentionally omitted.
-name: Build VK APK (aarch64, v2)
+name: Build VK APK (aarch64, v3)
 
 on:
   workflow_dispatch:
@@ -27,9 +27,9 @@ jobs:
   build-aarch64:
     needs: [generate-bridge]
     runs-on: ubuntu-24.04
-    name: build rustdesk android apk aarch64 (v2)
+    name: build rustdesk android apk aarch64 (v3)
     env:
-      VK_VARIANT: v2
+      VK_VARIANT: v3
     steps:
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
@@ -59,16 +59,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Select VK variant (v2)
+      - name: Select VK variant (v3)
         shell: bash
         run: |
           set -e
           PAGE=flutter/lib/mobile/pages/remote_page.dart
-          echo "VK variant: v2 (fixed layout + joystick + new gestures)"
-          # Point remote_page.dart at the v2 overlay/store/model and v2 input layer.
-          sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v2/vk_overlay.dart#' "$PAGE"
-          sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v2/vk_store.dart#' "$PAGE"
-          sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v2/vk_model.dart#' "$PAGE"
+          echo "VK variant: v3 (UU-style settings page + fixed layout + joystick + gestures)"
+          # Point remote_page.dart at the v3 overlay/store/model and v2 input layer.
+          sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v3/vk_overlay.dart#' "$PAGE"
+          sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v3/vk_store.dart#' "$PAGE"
+          sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v3/vk_model.dart#' "$PAGE"
           sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
           grep -nE "virtual_key|remote_input" "$PAGE" | head
 
@@ -324,7 +324,7 @@ jobs:
 
           # Upload stage.
           case "$ul" in
-            success) msg="$build / ✅上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v2.apk | SHA256 ${APK_SHA256:--}" ;;
+            success) msg="$build / ✅上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v3.apk | SHA256 ${APK_SHA256:--}" ;;
             failure) msg="$build / ❌上传失败" ;;
             *)       msg="$build / ⚠️上传未执行" ;;
           esac
