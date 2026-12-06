@@ -5,6 +5,7 @@
 // enter "edit mode" where keys can be dragged to a new position and the whole
 // plan can be exported / imported / reset.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../common.dart';
@@ -15,42 +16,75 @@ import 'vk_catalog.dart';
 import 'vk_default_plan.dart';
 import 'vk_dispatcher.dart';
 import 'vk_model.dart';
-import 'vk_settings_page.dart';
+import 'vk_picker_page.dart';
 import 'vk_store.dart';
 
 /// Maximum movement (logical pixels) that still counts as a tap when the
 /// mouse-icon modifier is held.
 const double kRightClickSlop = 24.0;
 
-/// Slots used by the overlay's "+ 单个按键" picker, spread around the edges.
-const List<Offset> _kPickerSlots = [
-  Offset(6, 8),
-  Offset(94, 8),
-  Offset(6, 24),
-  Offset(94, 24),
-  Offset(6, 40),
-  Offset(94, 40),
-  Offset(6, 56),
-  Offset(94, 56),
-  Offset(6, 72),
-  Offset(94, 72),
-  Offset(6, 88),
-  Offset(94, 88),
-];
-
 /// Controller holding the active plan and edit state. Kept outside the widget
 /// so it survives rebuilds of the remote page.
-class VKOverlayController {
+///
+/// It is a [ChangeNotifier] so that both the overlay and the remote page can
+/// drive it: the remote page enters edit mode (step 2 of adding a key) and
+/// the overlay reacts by showing the floating toolbar and adjustment panel.
+class VKOverlayController extends ChangeNotifier {
   VKPlan plan;
-  bool enabled;
-  bool editing = false;
+  bool _enabled;
+
+  bool get enabled => _enabled;
+
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    _notify();
+  }
+
+  /// True while the floating edit toolbar / adjustment panel is shown.
+  bool _editing = false;
+
+  bool get editing => _editing;
+
+  set editing(bool value) {
+    if (_editing == value) return;
+    _editing = value;
+    _notify();
+  }
+
+  /// Index of the key selected in the adjustment panel.
+  int? selectedIndex;
+
+  /// Plan snapshot taken when edit mode was entered, restored by 取消.
+  String? _editSnapshot;
+
+  /// Keys added while edit mode was active (step 1 additions). They are
+  /// re-applied after 取消 restores the snapshot, because adding a key is
+  /// step 1 and adjusting it is step 2 — the two are separate operations.
+  final List<VirtualKey> _keysAddedInEdit = [];
+
   final VKStore store;
+
+  /// Guards [notifyListeners] after [dispose] has been called.
+  bool _disposed = false;
 
   VKOverlayController({
     required this.plan,
-    required this.enabled,
+    required bool enabled,
     required this.store,
-  });
+  }) : _enabled = enabled;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  /// Notifies the listeners unless the controller was already disposed.
+  void _notify() {
+    if (_disposed) return;
+    notifyListeners();
+  }
 
   static Future<VKOverlayController> load() async {
     final store = VKStore();
@@ -70,6 +104,127 @@ class VKOverlayController {
   Future<void> replacePlan(VKPlan newPlan) async {
     plan = newPlan;
     await store.savePlan(plan);
+    _notify();
+  }
+
+  // ---- edit mode ---------------------------------------------------------
+
+  /// Enter edit mode. Returns false when it was already active.
+  bool beginEdit() {
+    if (editing) return false;
+    _editSnapshot = plan.toPlanFile();
+    editing = true;
+    selectedIndex = null;
+    _notify();
+    return true;
+  }
+
+  /// Leave edit mode, restoring the snapshot taken when it was entered.
+  ///
+  /// Keys added during this edit session (step 1) are kept: only the
+  /// step-2 adjustments are rolled back.
+  Future<void> cancelEdit() async {
+    if (_editSnapshot != null) {
+      try {
+        final restored = VKPlan.fromPlanFile(_editSnapshot!);
+        final kept = List<VirtualKey>.from(restored.virtualKeys);
+        for (final key in _keysAddedInEdit) {
+          if (!kept.any((k) => k.label == key.label)) kept.add(key);
+        }
+        plan = VKPlan(
+          configInfo: restored.configInfo,
+          virtualKeys: kept,
+        );
+        await savePlan();
+      } catch (_) {
+        // A corrupt snapshot must not block leaving edit mode.
+      }
+    }
+    _editSnapshot = null;
+    _keysAddedInEdit.clear();
+    editing = false;
+    selectedIndex = null;
+    _notify();
+  }
+
+  /// Leave edit mode and persist the plan.
+  Future<void> commitEdit() async {
+    await savePlan();
+    _editSnapshot = null;
+    _keysAddedInEdit.clear();
+    editing = false;
+    selectedIndex = null;
+    _notify();
+  }
+
+  /// Re-take the cancel snapshot. Called after step 1 (adding keys) so that
+  /// 取消 only reverts the step-2 adjustments, not the newly added keys.
+  void refreshSnapshot() {
+    if (!editing) return;
+    _editSnapshot = plan.toPlanFile();
+    _keysAddedInEdit.clear();
+  }
+
+  void setSelectedIndex(int? index) {
+    selectedIndex = index;
+    _notify();
+  }
+
+  /// Select the key carrying [label], if it exists. The last match wins so a
+  /// duplicated label points at the most recently added key.
+  void selectByLabel(String label) {
+    final keys = plan.virtualKeys;
+    var index = -1;
+    for (var i = keys.length - 1; i >= 0; i--) {
+      if (keys[i].label == label) {
+        index = i;
+        break;
+      }
+    }
+    selectedIndex = index >= 0 ? index : null;
+    _notify();
+  }
+
+  // ---- plan mutation -----------------------------------------------------
+
+  void addKey(VirtualKey key) {
+    plan = VKPlan(
+      configInfo: plan.configInfo,
+      virtualKeys: [...plan.virtualKeys, key],
+    );
+    if (editing) _keysAddedInEdit.add(key);
+    _notify();
+  }
+
+  void updateKey(int index, VirtualKey key) {
+    if (index < 0 || index >= plan.virtualKeys.length) return;
+    final keys = List<VirtualKey>.from(plan.virtualKeys);
+    keys[index] = key;
+    plan = VKPlan(configInfo: plan.configInfo, virtualKeys: keys);
+    _notify();
+  }
+
+  void removeKey(int index) {
+    if (index < 0 || index >= plan.virtualKeys.length) return;
+    final keys = List<VirtualKey>.from(plan.virtualKeys);
+    keys.removeAt(index);
+    plan = VKPlan(configInfo: plan.configInfo, virtualKeys: keys);
+    selectedIndex = null;
+    _notify();
+  }
+
+  void clearAll() {
+    plan = VKPlan(configInfo: plan.configInfo, virtualKeys: const []);
+    selectedIndex = null;
+    _notify();
+  }
+
+  void renamePlan(String name) {
+    plan = VKPlan(
+      configInfo: VKConfigInfo(name: name, source: plan.configInfo.source),
+      virtualKeys: plan.virtualKeys,
+    );
+    _notify();
   }
 }
 
@@ -144,10 +299,19 @@ class _VKOverlayState extends State<VKOverlay> {
   void initState() {
     super.initState();
     _dispatcher = VKDispatcher(widget.inputModel);
+    // The controller is shared with the remote page, so plan / edit-state
+    // changes made elsewhere (e.g. the full-screen picker) must rebuild the
+    // overlay as well.
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _releaseAll();
     ctrl.editing = false;
     vkHitTestVirtualKey = null;
@@ -201,63 +365,36 @@ class _VKOverlayState extends State<VKOverlay> {
 
   // ---- editing ------------------------------------------------------------
 
-  // ---- adjustment panel state -------------------------------------------
-
-  /// Key currently selected in the UU-style adjustment panel.
-  int? _selectedKeyIndex;
+  /// True while the floating adjustment panel is expanded.
   bool _adjustExpanded = true;
   bool _view3DControl = false;
 
-  /// Snapshot taken when entering edit mode, restored by 取消.
-  String? _editSnapshot;
+  /// Long-pressing a key enters the floating edit mode (step 2). Leaving it
+  /// again is done with 取消 / 保存 in the floating toolbar.
+  void _toggleEdit() {
+    if (ctrl.editing) {
+      return;
+    }
+    ctrl.beginEdit();
+    setState(() => _adjustExpanded = true);
+  }
 
   VirtualKey? get _selectedKey {
-    final i = _selectedKeyIndex;
+    final i = ctrl.selectedIndex;
     if (i == null) return null;
     final keys = ctrl.plan.virtualKeys;
     return i >= 0 && i < keys.length ? keys[i] : null;
   }
 
-  void _toggleEdit() {
-    if (ctrl.editing) {
-      _exitEdit(save: true);
-    } else {
-      _editSnapshot = ctrl.plan.toPlanFile();
-      _selectedKeyIndex = null;
-      _adjustExpanded = true;
-      setState(() => ctrl.editing = true);
-    }
-  }
-
-  /// [save=false] restores the snapshot taken on entering edit mode.
-  void _exitEdit({required bool save}) {
-    if (!save && _editSnapshot != null) {
-      try {
-        ctrl.plan = VKPlan.fromPlanFile(_editSnapshot!);
-      } catch (_) {
-        // A corrupt snapshot must not block leaving edit mode.
-      }
-    }
-    if (save) ctrl.savePlan();
-    _editSnapshot = null;
-    _selectedKeyIndex = null;
-    _releaseAll();
-    setState(() => ctrl.editing = false);
-  }
-
-  // The UU slider shows 1..10 while the plan stores a logical-screen radius.
-  // 5 maps to the previous default of 20px.
+  /// The UU slider shows 1..10 while the plan stores a logical-screen radius.
+  /// 5 maps to the previous default of 20px.
   double _radiusToSize(double radius) => ((radius - 10) / 2).clamp(1.0, 10.0);
   double _sizeToRadius(double size) => 10 + size * 2;
 
   void _updateSelectedKey(VirtualKey key) {
-    final i = _selectedKeyIndex;
+    final i = ctrl.selectedIndex;
     if (i == null) return;
-    final keys = List<VirtualKey>.from(ctrl.plan.virtualKeys);
-    if (i < 0 || i >= keys.length) return;
-    keys[i] = key;
-    setState(() => ctrl.plan =
-        VKPlan(configInfo: ctrl.plan.configInfo, virtualKeys: keys));
+    ctrl.updateKey(i, key);
   }
 
   void _setSelectedSize(double size) {
@@ -274,6 +411,20 @@ class _VKOverlayState extends State<VKOverlay> {
       _updateSelectedKey(
           key.copyWith(icon: key.icon.copyWith(opacity: value.roundToDouble())));
     }
+  }
+
+  /// Move the selected key. [x] / [y] are percentages of the canvas; pass
+  /// null to keep the other axis unchanged.
+  void _setSelectedPos(double? x, double? y) {
+    final key = _selectedKey;
+    if (key == null) return;
+    final px = (x ?? key.icon.position.relX).clamp(0.0, 100.0);
+    final py = (y ?? key.icon.position.relY).clamp(0.0, 100.0);
+    _updateSelectedKey(key.copyWith(
+      icon: key.icon.copyWith(
+        position: VKPosition(relX: px, relY: py, layout: key.icon.position.layout),
+      ),
+    ));
   }
 
   /// 0 = 单击, 1 = 锁定, 2 = 可移动 (UU's 按下后 options).
@@ -297,16 +448,9 @@ class _VKOverlayState extends State<VKOverlay> {
   }
 
   void _deleteSelectedKey() {
-    final i = _selectedKeyIndex;
+    final i = ctrl.selectedIndex;
     if (i == null) return;
-    final keys = List<VirtualKey>.from(ctrl.plan.virtualKeys);
-    if (i < 0 || i >= keys.length) return;
-    keys.removeAt(i);
-    setState(() {
-      ctrl.plan =
-          VKPlan(configInfo: ctrl.plan.configInfo, virtualKeys: keys);
-      _selectedKeyIndex = null;
-    });
+    ctrl.removeKey(i);
   }
 
   Future<void> _renameSelectedKey() async {
@@ -321,11 +465,7 @@ class _VKOverlayState extends State<VKOverlay> {
   Future<void> _renamePlan() async {
     final name = await _promptText('方案名称', ctrl.plan.configInfo.name);
     if (name != null && name.trim().isNotEmpty) {
-      setState(() => ctrl.plan = VKPlan(
-            configInfo: VKConfigInfo(
-                name: name.trim(), source: ctrl.plan.configInfo.source),
-            virtualKeys: ctrl.plan.virtualKeys,
-          ));
+      ctrl.renamePlan(name.trim());
     }
   }
 
@@ -369,55 +509,46 @@ class _VKOverlayState extends State<VKOverlay> {
       ),
     );
     if (ok != true) return;
-    setState(() {
-      ctrl.plan = VKPlan(
-          configInfo: ctrl.plan.configInfo, virtualKeys: const []);
-      _selectedKeyIndex = null;
-    });
+    ctrl.clearAll();
   }
 
-  /// "+ 单个按键" — pick from the same catalog used by the settings page.
-  Future<void> _pickKeyToAdd() async {
-    final item = await showDialog<VKCatalogItem>(
-      context: context,
-      builder: (_) => const _VKKeyPicker(),
-    );
-    if (item == null) return;
-    final keys = List<VirtualKey>.from(ctrl.plan.virtualKeys);
-    final slotIndex = keys.length;
-    final slot = _kPickerSlots[slotIndex % _kPickerSlots.length];
-    keys.add(VirtualKey(
-      label: item.label,
-      displayName: item.display,
-      type: item.type,
-      description: item.description,
-      macroSteps: item.macroSteps
-          .map((s) => VKMacroStep(label: s.label, durationMs: s.durationMs))
-          .toList(),
-      icon: VKIcon(
-        position: VKPosition(relX: slot.dx, relY: slot.dy),
-        radius: item.type == VKType.directionSwipeHold ? 46 : 20,
-      ),
-    ));
-    setState(() {
-      ctrl.plan =
-          VKPlan(configInfo: ctrl.plan.configInfo, virtualKeys: keys);
-      _selectedKeyIndex = slotIndex;
-      _adjustExpanded = true;
-    });
-  }
-
-  /// "+ 组合键" — reuse the combo editor from the settings page.
-  Future<void> _openComboEditor() async {
-    await Navigator.push(
+  /// Step 1 of adding a key: open the full-screen picker. The picker writes
+  /// the new keys straight into the plan and returns the labels it added, so
+  /// the last one can be selected for the step-2 adjustment panel.
+  Future<void> _openPicker({required bool combo}) async {
+    final added = await Navigator.push<List<String>>(
       context,
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            VKSettingsPage(controller: ctrl, startInComboMode: true),
+      MaterialPageRoute<List<String>>(
+        builder: (_) => VKPickerPage(
+          controller: ctrl,
+          mode: combo ? VKPickerMode.combo : VKPickerMode.single,
+        ),
       ),
     );
-    setState(() {});
+    if (added == null || added.isEmpty) return;
+    // Select the key that was added last so the floating adjustment panel
+    // opens on it (step 2). Search from the end so a duplicated label still
+    // points at the key that was just added.
+    final last = added.last;
+    final keys = ctrl.plan.virtualKeys;
+    var index = -1;
+    for (var i = keys.length - 1; i >= 0; i--) {
+      if (keys[i].label == last) {
+        index = i;
+        break;
+      }
+    }
+    if (index >= 0) {
+      ctrl.setSelectedIndex(index);
+    }
+    setState(() => _adjustExpanded = true);
   }
+
+  /// "+ 单个按键" — step 1, pick a single key from the catalog.
+  Future<void> _pickKeyToAdd() => _openPicker(combo: false);
+
+  /// "+ 组合键" — step 1, pick 2~4 keys that form one chord.
+  Future<void> _openComboEditor() => _openPicker(combo: true);
 
   void _toggleView3D() {
     setState(() => _view3DControl = !_view3DControl);
@@ -441,7 +572,7 @@ class _VKOverlayState extends State<VKOverlay> {
         ),
       ),
     );
-    setState(() => ctrl.plan.virtualKeys[idx] = updated);
+    setState(() => ctrl.updateKey(idx, updated));
   }
 
   // ---- scroll -------------------------------------------------------------
@@ -689,7 +820,7 @@ class _VKOverlayState extends State<VKOverlay> {
     final isCtrlHold = key.label == 'CTRL_LEFT';
     final isJoystick = key.type == VKType.directionSwipeHold;
     final selected =
-        ctrl.editing && _selectedKeyIndex == ctrl.plan.virtualKeys.indexOf(key);
+        ctrl.editing && ctrl.selectedIndex == ctrl.plan.virtualKeys.indexOf(key);
     final opacity = (key.icon.opacity / 100).clamp(0.05, 1.0);
     final color = ctrl.editing
         ? (selected ? Colors.blue : Colors.orange).withOpacity(0.35)
@@ -735,8 +866,7 @@ class _VKOverlayState extends State<VKOverlay> {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         // Tap selects the key for the adjustment panel; dragging still moves it.
-        onTap: () => setState(
-            () => _selectedKeyIndex = ctrl.plan.virtualKeys.indexOf(key)),
+        onTap: () => ctrl.setSelectedIndex(ctrl.plan.virtualKeys.indexOf(key)),
         onLongPress: _toggleEdit,
         onPanUpdate: (d) => _onDragUpdate(key, d, canvas),
         child: visual,
@@ -903,8 +1033,8 @@ class _VKOverlayState extends State<VKOverlay> {
             _editButton('3D视角控制', _toggleView3D, active: _view3DControl),
             const SizedBox(width: 5),
             _editButton('清空', _clearPlan, muted: true),
-            _editButton('取消', () => _exitEdit(save: false), muted: true),
-            _editButton('保存', () => _exitEdit(save: true), primary: true),
+            _editButton('取消', _cancelEdit, muted: true),
+            _editButton('保存', _commitEdit, primary: true),
             const SizedBox(width: 3),
             _moreButton(context),
           ],
@@ -939,6 +1069,18 @@ class _VKOverlayState extends State<VKOverlay> {
     );
   }
 
+  /// 取消 — restore the plan as it was when edit mode was entered.
+  void _cancelEdit() {
+    _releaseAll();
+    ctrl.cancelEdit();
+  }
+
+  /// 保存 — persist the plan and leave edit mode.
+  Future<void> _commitEdit() async {
+    _releaseAll();
+    await ctrl.commitEdit();
+  }
+
   /// The settings / preset / import / export actions that used to occupy the
   /// old edit bar are kept in an overflow menu so the toolbar can match UU's.
   Widget _moreButton(BuildContext context) {
@@ -947,35 +1089,29 @@ class _VKOverlayState extends State<VKOverlay> {
       color: const Color(0xFF202125),
       onSelected: (value) async {
         switch (value) {
-          case 'settings':
-            await Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => VKSettingsPage(controller: ctrl),
-              ),
-            );
-            setState(() {});
+          case 'add':
+            await _openPicker(combo: false);
             break;
           case 'preset':
             await _pickPreset(context);
-            setState(() => _selectedKeyIndex = null);
+            ctrl.setSelectedIndex(null);
             break;
           case 'export':
             await _exportPlan();
             break;
           case 'import':
             await _importPlan();
-            setState(() => _selectedKeyIndex = null);
+            ctrl.setSelectedIndex(null);
             break;
           case 'default':
             await ctrl.replacePlan(buildDefaultVKPlan());
-            setState(() => _selectedKeyIndex = null);
+            ctrl.setSelectedIndex(null);
             showToast('VK plan reset');
             break;
         }
       },
       itemBuilder: (_) => const [
-        PopupMenuItem(value: 'settings', child: Text('设置')),
+        PopupMenuItem(value: 'add', child: Text('添加按键')),
         PopupMenuItem(value: 'preset', child: Text('预设')),
         PopupMenuItem(value: 'export', child: Text('导出')),
         PopupMenuItem(value: 'import', child: Text('导入')),
@@ -990,6 +1126,8 @@ class _VKOverlayState extends State<VKOverlay> {
     final size = key == null ? 5.0 : _radiusToSize(key.icon.radius);
     final opacity = key == null ? 100.0 : key.icon.opacity;
     final pressMode = key == null ? 0 : _pressModeOf(key);
+    final posX = key == null ? 50.0 : key.icon.position.relX;
+    final posY = key == null ? 50.0 : key.icon.position.relY;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
@@ -1078,6 +1216,36 @@ class _VKOverlayState extends State<VKOverlay> {
               _pressRadio('单击', 0, pressMode, key == null),
               _pressRadio('锁定', 1, pressMode, key == null),
               _pressRadio('可移动', 2, pressMode, key == null),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('位置：',
+                  style: TextStyle(color: Colors.white, fontSize: 12)),
+              const Text('X',
+                  style: TextStyle(color: Colors.white60, fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: posX,
+                  min: 0,
+                  max: 100,
+                  divisions: 100,
+                  activeColor: Colors.blueAccent,
+                  onChanged: key == null ? null : (v) => _setSelectedPos(v, null),
+                ),
+              ),
+              const Text('Y',
+                  style: TextStyle(color: Colors.white60, fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: posY,
+                  min: 0,
+                  max: 100,
+                  divisions: 100,
+                  activeColor: Colors.blueAccent,
+                  onChanged: key == null ? null : (v) => _setSelectedPos(null, v),
+                ),
+              ),
             ],
           ),
         ],
@@ -1174,236 +1342,4 @@ class _VKOverlayState extends State<VKOverlay> {
     }
   }
 
-}
-
-/// Catalog dialog opened by the toolbar's "+ 单个按键" button. Tapping an
-/// entry returns it to the overlay, which adds a key at the next free slot.
-class _VKKeyPicker extends StatefulWidget {
-  const _VKKeyPicker();
-
-  @override
-  State<_VKKeyPicker> createState() => _VKKeyPickerState();
-}
-
-class _VKKeyPickerState extends State<_VKKeyPicker>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tab = TabController(length: 3, vsync: this);
-  bool _numeric = false;
-
-  @override
-  void dispose() {
-    _tab.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: const Color(0xFF18191C),
-      insetPadding: const EdgeInsets.all(12),
-      child: SizedBox(
-        width: double.maxFinite,
-        height: 480,
-        child: Column(
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(12, 12, 12, 4),
-              child: Text('点击下方按键 添加对应按键 到主屏',
-                  style: TextStyle(color: Colors.white70, fontSize: 12)),
-            ),
-            TabBar(
-              controller: _tab,
-              indicatorColor: Colors.blueAccent,
-              labelColor: Colors.blueAccent,
-              unselectedLabelColor: Colors.white60,
-              tabs: const [
-                Tab(text: '主键盘'),
-                Tab(text: '鼠标按键与轮盘'),
-                Tab(text: '功能键'),
-              ],
-            ),
-            Expanded(
-              child: TabBarView(controller: _tab, children: [
-                _keyboardTab(),
-                _mouseTab(),
-                _functionTab(),
-              ]),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _keyboardTab() {
-    final cluster =
-        _numeric ? vkNumericClusterRows : vkControlClusterRows;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              _clusterToggle('控制键', !_numeric),
-              _clusterToggle('数字键', _numeric),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                flex: 4,
-                child: Column(
-                  children: [
-                    for (final row in vkKeyboardRows)
-                      Row(
-                        children: [
-                          for (final cell in row)
-                            Expanded(
-                              flex: (cell.flex * 10).round(),
-                              child: _keyButton(cell.label, cell.display),
-                            ),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 1,
-                child: Column(
-                  children: [
-                    for (final row in cluster)
-                      Row(
-                        children: [
-                          for (final cell in row)
-                            Expanded(
-                                child: _keyButton(cell.label, cell.display)),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _clusterToggle(String text, bool active) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: SizedBox(
-        width: 64,
-        height: 28,
-        child: ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor:
-                active ? Colors.blueAccent : const Color(0xFF3A3B40),
-            padding: EdgeInsets.zero,
-          ),
-          onPressed: () => setState(() => _numeric = text == '数字键'),
-          child: Text(text,
-              style: const TextStyle(fontSize: 11, color: Colors.white)),
-        ),
-      ),
-    );
-  }
-
-  Widget _keyButton(String label, String display) {
-    return Padding(
-      padding: const EdgeInsets.all(1.5),
-      child: SizedBox(
-        height: catalogKeyHeight,
-        child: ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF3A3B40),
-            foregroundColor: Colors.white,
-            padding: EdgeInsets.zero,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-          ),
-          onPressed: () =>
-              Navigator.pop(context, VKCatalogItem(label, display)),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(display, style: const TextStyle(fontSize: 11)),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _mouseTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              _catalogCard(kWASDJoystick),
-              _catalogCard(kArrowJoystick),
-            ],
-          ),
-          const SizedBox(height: 10),
-          for (final group in vkMouseGroups) ...[
-            Text(group.title,
-                style: const TextStyle(color: Colors.white70, fontSize: 12)),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final item in group.items) _catalogCard(item),
-              ],
-            ),
-            const SizedBox(height: 10),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _functionTab() {
-    return GridView.count(
-      crossAxisCount: 2,
-      padding: const EdgeInsets.all(10),
-      mainAxisSpacing: 8,
-      crossAxisSpacing: 8,
-      childAspectRatio: 1.7,
-      children: [for (final card in vkFunctionCards) _catalogCard(card)],
-    );
-  }
-
-  Widget _catalogCard(VKCatalogItem item) {
-    return SizedBox(
-      width: 96,
-      height: 58,
-      child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xFF3A3B40),
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        ),
-        onPressed: () => Navigator.pop(context, item),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(item.icon ?? Icons.touch_app, size: 18),
-            Text(item.display,
-                style: const TextStyle(fontSize: 10),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis),
-          ],
-        ),
-      ),
-    );
-  }
 }
