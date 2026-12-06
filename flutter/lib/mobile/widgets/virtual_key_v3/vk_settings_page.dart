@@ -47,7 +47,15 @@ const List<Offset> _kDefaultSlots = [
 class VKSettingsPage extends StatefulWidget {
   final VKOverlayController controller;
 
-  const VKSettingsPage({super.key, required this.controller});
+  /// Opens straight into the combo editor (used by the overlay's
+  /// "+ 组合键" button).
+  final bool startInComboMode;
+
+  const VKSettingsPage({
+    super.key,
+    required this.controller,
+    this.startInComboMode = false,
+  });
 
   @override
   State<VKSettingsPage> createState() => _VKSettingsPageState();
@@ -73,6 +81,7 @@ class _VKSettingsPageState extends State<VKSettingsPage>
     super.initState();
     _tab = TabController(length: 3, vsync: this);
     _comboTab = TabController(length: 2, vsync: this);
+    _comboMode = widget.startInComboMode;
     // Work on a copy so leaving without saving does not corrupt the live plan.
     _plan = VKPlan.fromPlanFile(ctrl.plan.toPlanFile());
   }
@@ -129,10 +138,8 @@ class _VKSettingsPageState extends State<VKSettingsPage>
         .clamp(0.0, 100.0);
     final keys = List<VirtualKey>.from(_plan.virtualKeys);
     keys[index] = key.copyWith(
-      icon: VKIcon(
+      icon: key.icon.copyWith(
         position: VKPosition(relX: x, relY: y, layout: key.icon.position.layout),
-        radius: key.icon.radius,
-        visibility: key.icon.visibility,
       ),
     );
     setState(() => _plan = VKPlan(configInfo: _plan.configInfo, virtualKeys: keys));
