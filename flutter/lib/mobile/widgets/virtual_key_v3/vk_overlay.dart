@@ -317,18 +317,29 @@ class _VKOverlayState extends State<VKOverlay> {
   /// handlers can tell whether a pointer started on a virtual key.
   final List<(Offset, double)> _keyAreas = <(Offset, double)>[];
 
-  /// Key of the floating menu (edit toolbar + adjustment panel). Used to
-  /// measure the menu so that the canvas layer can ignore gestures that start
-  /// on it.
-  final GlobalKey _editUiKey = GlobalKey();
+  /// Key of the floating menu's toolbar (the row with 单个按键 / 保存 ...).
+  ///
+  /// The parts of the menu are measured separately so that a collapsed menu
+  /// only blocks the small handle instead of the whole top strip of the
+  /// screen.
+  final GlobalKey _editBarKey = GlobalKey();
+
+  /// Key of the per-key adjustment panel (size / opacity / position).
+  final GlobalKey _adjustPanelKey = GlobalKey();
+
+  /// Key of the small chevron handle that collapses / expands the menu.
+  final GlobalKey _handleKey = GlobalKey();
 
   /// Key of the overlay's root stack, used as the origin of the canvas
   /// coordinate system when measuring the floating menu.
   final GlobalKey _overlayKey = GlobalKey();
 
-  /// Rect of the floating menu in canvas coordinates, or null when the menu
-  /// is not shown (or not measured yet).
-  Rect? _editUiRect;
+  /// Rects of the floating menu parts in canvas coordinates.
+  ///
+  /// The parts are measured separately (toolbar / adjustment panel / the
+  /// small handle) so that a collapsed menu only blocks the little handle
+  /// instead of the whole top strip of the screen.
+  final List<Rect> _editUiRects = <Rect>[];
 
   /// Per-key flag: did the current tap of a "press and lock" key *release* the
   /// key instead of pressing it? Used to undo the press when the gesture is
@@ -369,6 +380,9 @@ class _VKOverlayState extends State<VKOverlay> {
   }
 
   void _onControllerChanged() {
+    // The adjustment panel follows the selection (see
+    // [_adjustPanelVisible]), so the plan / selection changes made
+    // elsewhere — e.g. in the full-screen picker — rebuild the overlay too.
     _safeSetState();
   }
 
@@ -479,9 +493,23 @@ class _VKOverlayState extends State<VKOverlay> {
 
   // ---- editing ------------------------------------------------------------
 
-  /// True while the floating adjustment panel is expanded.
-  bool _adjustExpanded = true;
+  /// True while the whole floating menu is collapsed to the small handle.
+  ///
+  /// The user needs a free view of the remote screen while a key is being
+  /// repositioned, so the menu (toolbar + adjustment panel) can be folded
+  /// away completely; only the little chevron handle stays on screen and
+  /// brings the menu back.
+  bool _menuCollapsed = false;
+
+  /// True when the "3D视角控制" mode of the toolbar is active.
   bool _view3DControl = false;
+
+  /// True when the per-key adjustment panel is shown.
+  ///
+  /// The panel only makes sense for the key that is currently selected, so
+  /// it follows the selection: selecting a key opens the panel, clearing
+  /// the selection closes it again.
+  bool get _adjustPanelVisible => _selectedKey != null;
 
   /// Index of the key currently being dragged in edit mode. Captured on
   /// pan start because the plan entry gets replaced while dragging.
@@ -494,7 +522,9 @@ class _VKOverlayState extends State<VKOverlay> {
       return;
     }
     ctrl.beginEdit();
-    setState(() => _adjustExpanded = true);
+    // The menu is shown expanded again whenever the edit mode is entered.
+    _menuCollapsed = false;
+    _safeSetState();
   }
 
   VirtualKey? get _selectedKey {
@@ -662,7 +692,6 @@ class _VKOverlayState extends State<VKOverlay> {
     if (index >= 0) {
       ctrl.setSelectedIndex(index);
     }
-    setState(() => _adjustExpanded = true);
   }
 
   /// "+ 单个按键" — step 1, pick a single key from the catalog.
@@ -902,12 +931,17 @@ class _VKOverlayState extends State<VKOverlay> {
           left: 8,
           right: 8,
           child: Column(
-            key: _editUiKey,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildEditBar(context),
-              if (_adjustExpanded) _buildAdjustPanel(context),
-              _buildCollapseHandle(),
+              if (!_menuCollapsed) ...[
+                _buildEditBar(context),
+                // The handle stays directly under the toolbar so that it is
+                // always in the same place, no matter whether the menu is
+                // expanded or collapsed.
+                _buildCollapseHandle(),
+                if (_adjustPanelVisible) _buildAdjustPanel(context),
+              ] else
+                _buildCollapseHandle(),
             ],
           ),
         ));
@@ -929,33 +963,41 @@ class _VKOverlayState extends State<VKOverlay> {
   /// Measure the floating menu so that the canvas layer can ignore the
   /// gestures that start on it.
   ///
-  /// The result is cached in [_editUiRect] and expressed in canvas
-  /// coordinates (the overlay is laid out inside the canvas widget, so the
-  /// two spaces are identical).
+  /// Every part of the menu is measured on its own and stored in
+  /// [_editUiRects]. The results are expressed in canvas coordinates (the
+  /// overlay is laid out inside the canvas widget, so the two spaces are
+  /// identical).
+  ///
+  /// Measuring the parts separately matters for the collapsed state: only
+  /// the small handle is on screen then, so only that little area must be
+  /// blocked — the rest of the top strip stays usable for the remote
+  /// screen.
   void _measureEditUi() {
+    _editUiRects.clear();
     if (!ctrl.editing) {
-      _editUiRect = null;
       return;
     }
-    final menuContext = _editUiKey.currentContext;
     final overlayContext = _overlayKey.currentContext;
-    if (menuContext == null || overlayContext == null) {
-      _editUiRect = null;
+    if (overlayContext == null) {
       return;
     }
-    final menuObject = menuContext.findRenderObject();
     final overlayObject = overlayContext.findRenderObject();
-    if (menuObject is! RenderBox || overlayObject is! RenderBox) {
-      _editUiRect = null;
+    if (overlayObject is! RenderBox || !overlayObject.hasSize) {
       return;
     }
-    if (!menuObject.hasSize || !overlayObject.hasSize) {
-      _editUiRect = null;
-      return;
+    for (final key in <GlobalKey>[
+      _editBarKey,
+      _adjustPanelKey,
+      _handleKey,
+    ]) {
+      final context = key.currentContext;
+      if (context == null) continue;
+      final object = context.findRenderObject();
+      if (object is! RenderBox || !object.hasSize) continue;
+      final origin =
+          object.localToGlobal(Offset.zero, ancestor: overlayObject);
+      _editUiRects.add(origin & object.size);
     }
-    final origin =
-        menuObject.localToGlobal(Offset.zero, ancestor: overlayObject);
-    _editUiRect = origin & menuObject.size;
   }
 
   // ---- pointer tracking / right click -------------------------------------
@@ -972,8 +1014,12 @@ class _VKOverlayState extends State<VKOverlay> {
       }
     }
     _measureEditUi();
-    final menu = _editUiRect;
-    return menu != null && menu.contains(localPosition);
+    for (final rect in _editUiRects) {
+      if (rect.contains(localPosition)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _onPointerDown(PointerDownEvent e) {
@@ -1185,7 +1231,21 @@ class _VKOverlayState extends State<VKOverlay> {
         // The index is captured when the drag starts: while dragging, the
         // plan entry is replaced by a new VirtualKey instance, so looking it
         // up again by identity would fail on the second update.
-        onPanStart: (_) => _dragIndex = ctrl.plan.virtualKeys.indexOf(key),
+        onPanStart: (_) {
+          final index = ctrl.plan.virtualKeys.indexOf(key);
+          _dragIndex = index;
+          // The dragged key becomes the selected one, so re-opening the
+          // menu shows the adjustment panel for exactly this key.
+          if (ctrl.selectedIndex != index) {
+            ctrl.setSelectedIndex(index);
+          }
+          // Repositioning a key needs a free view of the remote screen, so
+          // the floating menu folds away while the key is dragged. The
+          // little handle stays and brings the menu back.
+          if (!_menuCollapsed) {
+            setState(() => _menuCollapsed = true);
+          }
+        },
         onPanUpdate: (d) => _onDragUpdate(key, d, canvas),
         child: visual,
       );
@@ -1299,6 +1359,7 @@ class _VKOverlayState extends State<VKOverlay> {
 
   Widget _buildEditBar(BuildContext context) {
     return Container(
+      key: _editBarKey,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: const BoxDecoration(color: Color(0xD9122438)),
       child: SingleChildScrollView(
@@ -1379,12 +1440,14 @@ class _VKOverlayState extends State<VKOverlay> {
   /// 取消 — restore the plan as it was when edit mode was entered.
   void _cancelEdit() {
     _releaseAll();
+    _menuCollapsed = false;
     ctrl.cancelEdit();
   }
 
   /// 保存 — persist the plan and leave edit mode.
   Future<void> _commitEdit() async {
     _releaseAll();
+    _menuCollapsed = false;
     await ctrl.commitEdit();
   }
 
@@ -1437,6 +1500,7 @@ class _VKOverlayState extends State<VKOverlay> {
     final posY = key == null ? 50.0 : key.icon.position.relY;
 
     return Container(
+      key: _adjustPanelKey,
       padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
       decoration: const BoxDecoration(color: Color(0xB3152C42)),
       child: Column(
@@ -1581,21 +1645,37 @@ class _VKOverlayState extends State<VKOverlay> {
     );
   }
 
+  /// The small handle that collapses / expands the floating menu.
+  ///
+  /// It always stays on screen while the edit mode is active:
+  ///  - menu expanded: it sits right under the toolbar and folds the whole
+  ///    menu (toolbar + adjustment panel) away,
+  ///  - menu collapsed: it is the only thing left on the screen, so the
+  ///    remote picture is not covered anymore; tapping it brings the menu
+  ///    back.
   Widget _buildCollapseHandle() {
+    // `heightFactor: 1` makes the handle exactly as tall as its icon
+    // instead of stretching over the whole remaining height of the column.
     return Align(
       alignment: Alignment.center,
+      heightFactor: 1,
       child: GestureDetector(
-        onTap: () => setState(() => _adjustExpanded = !_adjustExpanded),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          setState(() => _menuCollapsed = !_menuCollapsed);
+        },
         child: Container(
+          key: _handleKey,
           width: 46,
           height: 20,
-          decoration: const BoxDecoration(
-            color: Color(0xD9263846),
-            borderRadius:
-                BorderRadius.vertical(bottom: Radius.circular(10)),
+          decoration: BoxDecoration(
+            color: const Color(0xD9263846),
+            borderRadius: _menuCollapsed
+                ? BorderRadius.circular(10)
+                : const BorderRadius.vertical(bottom: Radius.circular(10)),
           ),
           child: Icon(
-            _adjustExpanded ? Icons.expand_less : Icons.expand_more,
+            _menuCollapsed ? Icons.expand_more : Icons.expand_less,
             color: Colors.white,
             size: 18,
           ),
