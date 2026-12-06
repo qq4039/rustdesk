@@ -311,6 +311,7 @@ jobs:
           SENDTEXT_TO: ${{ secrets.SENDTEXT_TO }}
           UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
           LIB_CONCLUSION: ${{ steps.build_lib.conclusion }}
+          CACHE_HIT: ${{ steps.cache-rustlib.outputs.cache-hit }}
           APK_CONCLUSION: ${{ steps.build_apk.conclusion }}
           UPLOAD_RESULT: ${{ steps.upload.outputs.result }}
           APK_SHA256: ${{ steps.upload.outputs.sha256 }}
@@ -324,7 +325,14 @@ jobs:
           apk="${APK_CONCLUSION:-skipped}"
           ul="${UPLOAD_RESULT:-skipped}"
           case "$lib" in
-            success) build="✅Rust库编译成功" ;;
+            success)
+              # Distinguish a reused cached library from a fresh compilation.
+              if [ "${CACHE_HIT:-}" = "true" ]; then
+                build="✅Rust库复用缓存"
+              else
+                build="✅Rust库新编译"
+              fi
+              ;;
             failure) build="❌Rust库编译失败" ;;
             *)       build="⚠️Rust库编译未执行" ;;
           esac
