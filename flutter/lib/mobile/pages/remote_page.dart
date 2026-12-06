@@ -8,9 +8,10 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
-import 'package:flutter_hbb/mobile/widgets/virtual_key/vk_overlay.dart';
-import 'package:flutter_hbb/mobile/widgets/virtual_key/vk_store.dart';
-import 'package:flutter_hbb/mobile/widgets/virtual_key/vk_model.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_overlay.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_store.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_model.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_settings_page.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -657,6 +658,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               ),
                               IconButton(
                                 color: Colors.white,
+                                icon: const Icon(Icons.tune),
+                                tooltip: 'Virtual key settings',
+                                onPressed: _openVKSettings,
+                              ),
+                              IconButton(
+                                color: Colors.white,
                                 icon: const Icon(Icons.build),
                                 onPressed: () => gFFI.dialogManager
                                     .toggleMobileActionsOverlay(ffi: gFFI),
@@ -672,6 +679,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 icon: const Icon(Icons.games),
                                 tooltip: 'Virtual key mapping',
                                 onPressed: _toggleVirtualKeys,
+                              ),
+                              IconButton(
+                                color: Colors.white,
+                                icon: const Icon(Icons.tune),
+                                tooltip: 'Virtual key settings',
+                                onPressed: _openVKSettings,
                               ),
                               if (bind.mainGetBuildinOption(
                                       key: kOptionHideToolbarKeyboardSettings) !=
@@ -806,6 +819,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 // synthetic right click, so the click lands where the user
                 // tapped.
                 moveMouseTo: (pos) => gFFI.cursorModel.move(pos.dx, pos.dy),
+                onKeyboardInput: openKeyboard,
               ),
             ));
           }
@@ -994,6 +1008,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (vk == null) return;
     setState(() => vk.toggleEnabled());
     // No toast: switching the virtual keys on/off must not show a bubble.
+  }
+
+  /// Open the UU-style virtual key settings page.
+  Future<void> _openVKSettings() async {
+    final vk = _vkController;
+    if (vk == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => VKSettingsPage(controller: vk),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   /// aka changeTouchMode
