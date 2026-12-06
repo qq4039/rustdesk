@@ -122,6 +122,7 @@ jobs:
           components: "rustfmt"
 
       - name: Build rustdesk lib
+        id: build_lib
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -211,6 +212,7 @@ jobs:
           echo "---- patched settings.gradle.kts ----"
           cat "$KTS"
       - name: Build rustdesk APK
+        id: build_apk
         shell: bash
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
@@ -268,26 +270,48 @@ jobs:
             exit 1
           fi
 
-      # Report the upload result to the user via the sendText API. `always()`
-      # guarantees a notification even when the upload step failed.
-      - name: Notify upload result
+      # Report build + upload status to the user via the sendText API.
+      # `always()` guarantees a notification even when an earlier step failed.
+      # Each key step has an id, so the message shows exactly which stage
+      # succeeded or failed (Rust lib -> Flutter APK -> server upload).
+      - name: Notify build and upload result
         if: always()
         shell: bash
         env:
           SENDTEXT_URL: ${{ secrets.SENDTEXT_URL }}
           SENDTEXT_TO: ${{ secrets.SENDTEXT_TO }}
           UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
+          LIB_CONCLUSION: ${{ steps.build_lib.conclusion }}
+          APK_CONCLUSION: ${{ steps.build_apk.conclusion }}
           UPLOAD_RESULT: ${{ steps.upload.outputs.result }}
           APK_SHA256: ${{ steps.upload.outputs.sha256 }}
         run: |
           : "${SENDTEXT_URL:?SENDTEXT_URL secret is not set}"
           : "${SENDTEXT_TO:?SENDTEXT_TO secret is not set}"
-          result="${UPLOAD_RESULT:-skipped}"
-          case "$result" in
-            success) msg="✅ VK2 APK 上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v2.apk | SHA256 ${APK_SHA256:--} | run ${{ github.run_id }}" ;;
-            failure) msg="❌ VK2 APK 上传失败 | run ${{ github.run_id }} | 请检查 Actions 日志" ;;
-            *)       msg="⚠️ VK2 APK 上传未执行（构建可能失败）| run ${{ github.run_id }}" ;;
+
+          # Build stage: report the first failing step, otherwise "all passed".
+          lib="${LIB_CONCLUSION:-skipped}"
+          apk="${APK_CONCLUSION:-skipped}"
+          ul="${UPLOAD_RESULT:-skipped}"
+          case "$lib" in
+            success) build="✅Rust库编译成功" ;;
+            failure) build="❌Rust库编译失败" ;;
+            *)       build="⚠️Rust库编译未执行" ;;
           esac
+          case "$apk" in
+            success) build="$build / ✅APK编译成功" ;;
+            failure) build="$build / ❌APK编译失败" ;;
+            *)       build="$build / ⚠️APK编译未执行" ;;
+          esac
+
+          # Upload stage.
+          case "$ul" in
+            success) msg="$build / ✅上传成功 | rustdesk-${{ env.VERSION }}-aarch64-v2.apk | SHA256 ${APK_SHA256:--}" ;;
+            failure) msg="$build / ❌上传失败" ;;
+            *)       msg="$build / ⚠️上传未执行" ;;
+          esac
+          msg="$msg | run ${{ github.run_id }}"
+
           # The endpoint and recipient are secrets; token is the same one used
           # for the upload. One notification per build stays well under the
           # endpoint's 2-per-minute rate limit.
