@@ -11,7 +11,7 @@ import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_overlay.dart';
 import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_store.dart';
 import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_model.dart';
-import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_settings_page.dart';
+import 'package:flutter_hbb/mobile/widgets/virtual_key_v3/vk_picker_page.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -1010,16 +1010,32 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // No toast: switching the virtual keys on/off must not show a bubble.
   }
 
-  /// Open the UU-style virtual key settings page.
+  /// Step 1 of adding a virtual key: open the full-screen picker.
+  ///
+  /// After a key has been picked the overlay switches into edit mode with
+  /// that key selected, so the user can immediately continue with step 2
+  /// (adjusting size / position / name in the floating panel).
   Future<void> _openVKSettings() async {
     final vk = _vkController;
     if (vk == null) return;
-    await Navigator.push(
+    if (!vk.enabled) {
+      vk.enabled = true;
+      vk.store.saveEnabled(true);
+    }
+    final added = await Navigator.push<List<String>>(
       context,
-      MaterialPageRoute<void>(
-        builder: (_) => VKSettingsPage(controller: vk),
+      MaterialPageRoute<List<String>>(
+        builder: (_) => VKPickerPage(controller: vk),
       ),
     );
+    if (added != null && added.isNotEmpty) {
+      vk.beginEdit();
+      vk.selectByLabel(added.last);
+    } else {
+      // Nothing was picked — still enter the floating menu so the user can
+      // adjust the keys that are already there.
+      vk.beginEdit();
+    }
     if (mounted) setState(() {});
   }
 
