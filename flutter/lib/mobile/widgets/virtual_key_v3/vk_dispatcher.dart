@@ -334,6 +334,7 @@ class VKDispatcher {
     final oldAlt = inputModel.alt;
     final oldCtrl = inputModel.ctrl;
     final oldShift = inputModel.shift;
+    final oldCommand = inputModel.command;
     for (final label in labels) {
       switch (label.toUpperCase()) {
         case 'ALT_LEFT':
@@ -351,13 +352,81 @@ class VKDispatcher {
         case 'SHIFT':
           inputModel.shift = true;
           break;
+        case 'META_LEFT':
+        case 'META_RIGHT':
+        case 'META':
+        case 'WIN':
+          inputModel.command = true;
+          break;
       }
     }
     return () {
       inputModel.alt = oldAlt;
       inputModel.ctrl = oldCtrl;
       inputModel.shift = oldShift;
+      inputModel.command = oldCommand;
     };
+  }
+
+  /// True when [label] denotes a modifier key (ctrl / shift / alt / meta).
+  ///
+  /// Modifier keys behave differently from ordinary keys: holding them must
+  /// keep the key *logically* pressed on the peer, so that the next tap on the
+  /// remote screen becomes a modified click (ctrl+click, shift+click, ...).
+  bool isModifierLabel(String label) {
+    switch (label.toUpperCase()) {
+      case 'CTRL_LEFT':
+      case 'CTRL_RIGHT':
+      case 'CTRL':
+      case 'SHIFT_LEFT':
+      case 'SHIFT_RIGHT':
+      case 'SHIFT':
+      case 'ALT_LEFT':
+      case 'ALT_RIGHT':
+      case 'ALT':
+      case 'META_LEFT':
+      case 'META_RIGHT':
+      case 'META':
+      case 'WIN':
+        return true;
+    }
+    return false;
+  }
+
+  /// Press a modifier key for real and keep it pressed.
+  ///
+  /// Besides sending the key-down event, the matching modifier flag on
+  /// [InputModel] is raised, so that the mouse click that follows is
+  /// delivered to the peer as a *modified* click.
+  ///
+  /// The order matters: the key-down has to be sent *before* the modifier
+  /// flag is raised. On the peer, `legacy_keyboard_mode` calls
+  /// `sync_modifiers` for a key-down, and `press_modifiers` presses every
+  /// modifier listed in the event that is not pressed yet — and the list is
+  /// released again at the end of the very same event. A key-down that
+  /// already carries its own modifier flag would therefore be undone
+  /// immediately and the key would never stay pressed.
+  ///
+  /// The mouse click that follows *does* need the flag, because
+  /// `handle_mouse_simulation_` releases every modifier that is missing
+  /// from the mouse event's modifier list.
+  ///
+  /// Returns a callback that restores the previous modifier state; callers
+  /// must invoke it after sending the matching key-up.
+  Future<void Function()> modifierDown(String label) async {
+    await down(label);
+    final restore = _raiseModifiers([label]);
+    return restore;
+  }
+
+  /// Release a modifier key and restore the state captured by
+  /// [modifierDown].
+  ///
+  /// [restore] may be null when the key-down never completed; in that case
+  /// only the key-up is sent.
+  Future<void> modifierUp(String label, void Function()? restore) async {
+    await up(label);
+    restore?.call();
   }
 
   /// Key-down phase (for press-and-hold / d-pad / drag).
