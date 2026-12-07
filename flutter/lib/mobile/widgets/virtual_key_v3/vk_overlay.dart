@@ -341,6 +341,31 @@ class _VKOverlayState extends State<VKOverlay> {
   /// instead of the whole top strip of the screen.
   final List<Rect> _editUiRects = <Rect>[];
 
+  /// Key of the overflow menu (添加按键 / 预设 / 导出 / 导入 / 默认).
+  ///
+  /// The menu is drawn *inside* the overlay instead of being a Navigator
+  /// popup route. A popup route lives in the app's overlay, outside the
+  /// canvas widget tree: the canvas gesture layer is not even an ancestor
+  /// of it, so the canvas could not tell that the tap belonged to the
+  /// menu and the click leaked through to the remote screen. Drawing the
+  /// menu inside the overlay makes it part of the overlay's own UI, which
+  /// the canvas hit test covers - and it also lets us style the items
+  /// (the popup route inherited the light theme's dark text on our dark
+  /// menu background, which was nearly unreadable).
+  final GlobalKey _overflowMenuKey = GlobalKey();
+
+  /// Key of the overflow button in the edit bar.
+  final GlobalKey _overflowButtonKey = GlobalKey();
+
+  /// True while the overflow menu is open.
+  bool _overflowMenuOpen = false;
+
+  /// Rect of the overflow menu in canvas coordinates (null while closed).
+  Rect? _overflowMenuRect;
+
+  /// Rect of the overflow button in canvas coordinates.
+  Rect? _overflowButtonRect;
+
   /// Per-key flag: did the current tap of a "press and lock" key *release* the
   /// key instead of pressing it? Used to undo the press when the gesture is
   /// cancelled (e.g. a long press that opens the edit mode).
@@ -945,6 +970,14 @@ class _VKOverlayState extends State<VKOverlay> {
             ],
           ),
         ));
+
+        // The overflow menu is drawn inside the overlay so that it is part of
+        // the overlay's own UI: the canvas gesture layer then ignores every
+        // gesture that starts on it (no click leaks through to the remote
+        // screen).
+        if (_overflowMenuOpen && !_menuCollapsed) {
+          children.add(_buildOverflowMenu(context, canvas));
+        }
       }
 
       // Full-screen raw pointer observer: detects the second finger's tap on
@@ -974,6 +1007,8 @@ class _VKOverlayState extends State<VKOverlay> {
   /// screen.
   void _measureEditUi() {
     _editUiRects.clear();
+    _overflowMenuRect = null;
+    _overflowButtonRect = null;
     if (!ctrl.editing) {
       return;
     }
@@ -990,14 +1025,33 @@ class _VKOverlayState extends State<VKOverlay> {
       _adjustPanelKey,
       _handleKey,
     ]) {
-      final context = key.currentContext;
-      if (context == null) continue;
-      final object = context.findRenderObject();
-      if (object is! RenderBox || !object.hasSize) continue;
-      final origin =
-          object.localToGlobal(Offset.zero, ancestor: overlayObject);
-      _editUiRects.add(origin & object.size);
+      final rect = _measureKey(key, overlayObject);
+      if (rect != null) {
+        _editUiRects.add(rect);
+      }
     }
+    // The overflow menu and its button are part of the overlay's own UI as
+    // well: a tap on them must never reach the remote screen.
+    final menuRect = _measureKey(_overflowMenuKey, overlayObject);
+    if (menuRect != null) {
+      _overflowMenuRect = menuRect;
+      _editUiRects.add(menuRect);
+    }
+    final buttonRect = _measureKey(_overflowButtonKey, overlayObject);
+    if (buttonRect != null) {
+      _overflowButtonRect = buttonRect;
+    }
+  }
+
+  /// Measure one part of the overlay and return its rect in canvas
+  /// coordinates, or null when it is not laid out.
+  Rect? _measureKey(GlobalKey key, RenderBox ancestor) {
+    final context = key.currentContext;
+    if (context == null) return null;
+    final object = context.findRenderObject();
+    if (object is! RenderBox || !object.hasSize) return null;
+    final origin = object.localToGlobal(Offset.zero, ancestor: ancestor);
+    return origin & object.size;
   }
 
   // ---- pointer tracking / right click -------------------------------------
@@ -1028,6 +1082,10 @@ class _VKOverlayState extends State<VKOverlay> {
     // Remember whether this pointer belongs to the overlay (a virtual key or
     // the floating menu) instead of the remote screen.
     _pointerOnOverlayUi[e.pointer] = _isOnOverlayUi(e.localPosition);
+    // A tap outside of the overflow menu closes it. The tap itself is *not*
+    // swallowed: dismissing a menu by tapping somewhere else is the usual
+    // behaviour, and that tap still belongs to the remote screen.
+    _closeOverflowMenuOutside(e.localPosition);
     // Drop a stale "click already sent" flag. The canvas layer always
     // consumes it while the very same pointer-up event is dispatched, so
     // anything left over belongs to an earlier gesture that the canvas did
@@ -1035,6 +1093,21 @@ class _VKOverlayState extends State<VKOverlay> {
     // swallow the next tap.
     vkTakeCanvasClickConsumed();
     vkTakeRightClickConsumed();
+  }
+
+  /// Close the overflow menu when the user taps outside of it.
+  ///
+  /// The tap is deliberately not consumed: the pointer still reaches the
+  /// remote screen, which is what the user expects when a menu is
+  /// dismissed. Taps on the menu itself and on the overflow button are left
+  /// alone — the button toggles the menu, the menu handles its own items.
+  void _closeOverflowMenuOutside(Offset localPosition) {
+    if (!_overflowMenuOpen) return;
+    final menu = _overflowMenuRect;
+    if (menu != null && menu.contains(localPosition)) return;
+    final button = _overflowButtonRect;
+    if (button != null && button.contains(localPosition)) return;
+    if (mounted) setState(() => _overflowMenuOpen = false);
   }
 
   void _onPointerCancel(PointerCancelEvent e) {
@@ -1441,6 +1514,7 @@ class _VKOverlayState extends State<VKOverlay> {
   void _cancelEdit() {
     _releaseAll();
     _menuCollapsed = false;
+    _overflowMenuOpen = false;
     ctrl.cancelEdit();
   }
 
@@ -1448,45 +1522,143 @@ class _VKOverlayState extends State<VKOverlay> {
   Future<void> _commitEdit() async {
     _releaseAll();
     _menuCollapsed = false;
+    _overflowMenuOpen = false;
     await ctrl.commitEdit();
   }
 
   /// The settings / preset / import / export actions that used to occupy the
   /// old edit bar are kept in an overflow menu so the toolbar can match UU's.
+  ///
+  /// The menu is drawn *inside* the overlay instead of using a
+  /// [PopupMenuButton]: a popup menu is a Navigator route that lives in the
+  /// app's overlay, i.e. outside the canvas widget tree. The canvas gesture
+  /// layer is not an ancestor of it, so the canvas could not recognise that
+  /// the tap belonged to the menu and the click leaked through to the
+  /// remote screen. As part of the overlay the menu is covered by the
+  /// overlay's hit test, and its items can be styled for the dark toolbar.
   Widget _moreButton(BuildContext context) {
-    return PopupMenuButton<String>(
-      icon: const Icon(Icons.more_vert, color: Colors.white, size: 18),
-      color: const Color(0xFF202125),
-      onSelected: (value) async {
-        switch (value) {
-          case 'add':
-            await _openPicker(combo: false);
-            break;
-          case 'preset':
-            await _pickPreset(context);
-            ctrl.setSelectedIndex(null);
-            break;
-          case 'export':
-            await _exportPlan();
-            break;
-          case 'import':
-            await _importPlan();
-            ctrl.setSelectedIndex(null);
-            break;
-          case 'default':
-            await ctrl.replacePlan(buildDefaultVKPlan());
-            ctrl.setSelectedIndex(null);
-            showToast('VK plan reset');
-            break;
-        }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: SizedBox(
+        height: 30,
+        child: ElevatedButton(
+          key: _overflowButtonKey,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF263846),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(5)),
+          ),
+          onPressed: () {
+            setState(() => _overflowMenuOpen = !_overflowMenuOpen);
+          },
+          child: Icon(
+            _overflowMenuOpen ? Icons.expand_less : Icons.more_vert,
+            color: Colors.white,
+            size: 18,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The overflow menu itself, drawn inside the overlay.
+  ///
+  /// It is anchored right below the overflow button so it always shows up
+  /// where the user expects it, and it is measured like the other menu parts
+  /// so that the canvas gesture layer ignores every gesture that starts on
+  /// it.
+  Widget _buildOverflowMenu(BuildContext context, Size canvas) {
+    // The button sits at the right end of the edit bar. The menu is placed
+    // below it and its right edge is aligned with the button's right edge.
+    const width = 132.0;
+    final button = _overflowButtonRect;
+    var right = 8.0;
+    var top = 44.0;
+    // The edit bar is horizontally scrollable, so the button can be scrolled
+    // out of sight. In that case the fallback position is used.
+    final buttonVisible =
+        button != null && button.left >= 0 && button.right <= canvas.width;
+    if (buttonVisible) {
+      // `right` is the distance to the *right edge* of the canvas.
+      right = canvas.width - button.right;
+      if (right < 8) right = 8;
+      final maxRight = canvas.width - width - 8;
+      if (maxRight > 8 && right > maxRight) right = maxRight;
+      top = button.bottom + 2;
+      // Keep the menu on the screen: when there is not enough room below
+      // the button, it is moved up.
+      const estimatedHeight = 210.0;
+      final maxTop = canvas.height - estimatedHeight - 8;
+      if (top > maxTop) top = maxTop < 0 ? 8 : maxTop;
+      if (top < 6) top = 6;
+    }
+    return Positioned(
+      top: top,
+      right: right,
+      child: Material(
+        color: const Color(0xF01A2733),
+        elevation: 8,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        child: Container(
+          key: _overflowMenuKey,
+          width: width,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF3C7BFF), width: 1),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _overflowItem(
+                  '添加按键', Icons.add, () => _openPicker(combo: false)),
+              _overflowItem('预设', Icons.dashboard_customize, () async {
+                await _pickPreset(context);
+                ctrl.setSelectedIndex(null);
+              }),
+              _overflowItem('导出', Icons.file_upload_outlined, _exportPlan),
+              _overflowItem('导入', Icons.file_download_outlined, () async {
+                await _importPlan();
+                ctrl.setSelectedIndex(null);
+              }),
+              _overflowItem('默认', Icons.restart_alt, () async {
+                await ctrl.replacePlan(buildDefaultVKPlan());
+                ctrl.setSelectedIndex(null);
+                showToast('VK plan reset');
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One entry of the overflow menu.
+  Widget _overflowItem(String label, IconData icon, VoidCallback onTap) {
+    return InkWell(
+      onTap: () {
+        // Close the menu first: the actions open a dialog / a page, and the
+        // menu must not stay on top of them.
+        if (mounted) setState(() => _overflowMenuOpen = false);
+        onTap();
       },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'add', child: Text('添加按键')),
-        PopupMenuItem(value: 'preset', child: Text('预设')),
-        PopupMenuItem(value: 'export', child: Text('导出')),
-        PopupMenuItem(value: 'import', child: Text('导入')),
-        PopupMenuItem(value: 'default', child: Text('默认')),
-      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: Colors.white),
+            const SizedBox(width: 10),
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
