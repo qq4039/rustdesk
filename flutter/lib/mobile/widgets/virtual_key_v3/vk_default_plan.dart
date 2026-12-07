@@ -5,7 +5,7 @@
 //   left bottom: G / H
 //   right column: 数字 / F1 / 挂机
 //   right bottom: Als / 马
-// v3 keeps the new touch gestures of remote_input_v2.dart and adds a full
+// v3 keeps the new touch gestures of remote_input.dart and adds a full
 // UU-style settings page; joystick keys can now be added from that page.
 
 import '../../../common/widgets/vk_uu_presets.dart';
