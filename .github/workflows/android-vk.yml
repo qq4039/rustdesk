@@ -1,7 +1,8 @@
 # Build the v3 virtual-key variant (UU-style settings page):
-#   v3 -> flutter/lib/mobile/widgets/virtual_key_v3/ + common/widgets/remote_input_v2.dart
+#   v3 -> flutter/lib/mobile/widgets/virtual_key_v3/ + common/widgets/remote_input.dart
 #         (UU-style settings page + fixed layout + joystick + new touch gestures)
-# The v1/v2 variants are no longer built.
+# v1 / v2 have been removed from the tree; v3 is the only variant and
+# remote_input.dart is its only input layer (no sed rewriting at build time).
 # Only aarch64 Android is built; all other platforms are intentionally omitted.
 name: Build VK APK (aarch64, v3)
 
@@ -59,19 +60,18 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Select VK variant (v3)
+      - name: Verify v3 sources (only variant)
         shell: bash
         run: |
           set -e
-          PAGE=flutter/lib/mobile/pages/remote_page.dart
           echo "VK variant: v3 (two-step key adding: full-screen picker + floating adjust menu)"
-          # Point remote_page.dart at the v3 overlay/store/model and v2 input layer.
-          sed -i 's#mobile/widgets/virtual_key/vk_overlay.dart#mobile/widgets/virtual_key_v3/vk_overlay.dart#' "$PAGE"
-          sed -i 's#mobile/widgets/virtual_key/vk_store.dart#mobile/widgets/virtual_key_v3/vk_store.dart#' "$PAGE"
-          sed -i 's#mobile/widgets/virtual_key/vk_model.dart#mobile/widgets/virtual_key_v3/vk_model.dart#' "$PAGE"
-          sed -i 's#mobile/widgets/virtual_key/vk_picker_page.dart#mobile/widgets/virtual_key_v3/vk_picker_page.dart#' "$PAGE"
-          sed -i 's#common/widgets/remote_input.dart#common/widgets/remote_input_v2.dart#' "$PAGE"
-          grep -nE "virtual_key|remote_input" "$PAGE" | head
+          # v3 is now the only variant in the repository: remote_page.dart
+          # imports virtual_key_v3 and remote_input.dart directly, so nothing
+          # has to be rewritten before the build.
+          grep -nE "virtual_key_v3|remote_input" flutter/lib/mobile/pages/remote_page.dart | head
+          test ! -d flutter/lib/mobile/widgets/virtual_key
+          test ! -d flutter/lib/mobile/widgets/virtual_key_v2
+          test ! -f flutter/lib/common/widgets/remote_input_v2.dart
 
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
